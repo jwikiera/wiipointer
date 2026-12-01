@@ -1,0 +1,4 @@
+# wiipointer: let the logged-in user read Wii Remotes' accelerometer calibration through hidraw
+# (Wii Remote and Wii Remote Plus, over Bluetooth).
+KERNEL=="hidraw*", KERNELS=="0005:057E:0306.*", TAG+="uaccess"
+KERNEL=="hidraw*", KERNELS=="0005:057E:0330.*", TAG+="uaccess"
