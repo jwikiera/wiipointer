@@ -7,6 +7,11 @@
 #define _POSIX_C_SOURCE 200809L /* popen */
 #include "replay.h"
 
+#ifdef _WIN32
+#define popen _popen
+#define pclose _pclose
+#endif
+
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -21,7 +26,7 @@ static char *slurp(const char *path)
     FILE *f;
 
     if (gz) {
-        snprintf(cmd, sizeof cmd, "gzip -dc '%s'", path);
+        snprintf(cmd, sizeof cmd, "gzip -dc \"%s\"", path);
         f = popen(cmd, "r");
     } else {
         f = fopen(path, "r");

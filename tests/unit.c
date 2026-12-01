@@ -197,8 +197,13 @@ static void test_mapping(void)
     CHECK(fabsf(x - (960 + 0.965f * 960)) < 0.01f && fabsf(y - (540 + 0.985f * 1080 / 1920 * 960)) < 0.01f);
     CHECK(wp_map_crosshair(&o, 640, 480, &x, &y)); /* 4:3 */
     CHECK(fabsf(x - (320 + 0.985f * 320)) < 0.01f && fabsf(y - (240 + 0.98f * 480 / 640 * 320)) < 0.01f);
+    CHECK(wp_map_crosshair_full(&o, 1920, 1080, &x, &y) && x == 1920 && y == 1080); /* every edge */
+    o.pos.x = -2;
+    o.pos.y = -2;
+    CHECK(wp_map_crosshair_full(&o, 1920, 1080, &x, &y) && x == 0 && y == 0);
     o.pos.x = 0.5f;
     o.pos.y = -0.5f;
+    CHECK(wp_map_crosshair_full(&o, 1920, 1080, &x, &y) && x == 1440 && y == 540 - 480);
     CHECK(wp_map_cursor(&o, 100, 100, &x, &y) && x == 75 && y == 25);
     o.status = WP_ONE_FIRST;
     CHECK(!wp_map_cursor(&o, 100, 100, &x, &y) && x == 75);

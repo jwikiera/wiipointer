@@ -702,6 +702,17 @@ int wp_map_cursor(const wp_output *o, float width, float height, float *x, float
     return 1;
 }
 
+int wp_map_crosshair_full(const wp_output *o, float width, float height, float *x, float *y)
+{
+    const float half = 0.5f * width;
+
+    if (o->status <= 0)
+        return 0;
+    *x = half + clampf(o->pos.x, 1.0f) * half;
+    *y = 0.5f * height + clampf(o->pos.y, height / width) * half;
+    return 1;
+}
+
 int wp_map_crosshair(const wp_output *o, float width, float height, float *x, float *y)
 {
     const int wide = width > 1.5f * height;

@@ -21,13 +21,13 @@ typedef struct {
     uint8_t unit[UNIT_MAX - UNIT_MIN + 1];  /* minus UNIT_MIN */
 } axis_cal;
 
-static inline int gives(int accel, int zero, int unit, float gforce)
+static int gives(int accel, int zero, int unit, float gforce)
 {
     return ((float)accel - (float)zero) / (float)unit == gforce;
 }
 
 /* Returns 1 when one candidate is left. */
-static inline int learn_axis(axis_cal *a, int accel, float gforce)
+static int learn_axis(axis_cal *a, int accel, float gforce)
 {
     int i, k = 0;
     if (a->n < 0) {

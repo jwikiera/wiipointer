@@ -18,6 +18,12 @@
 extern "C" {
 #endif
 
+#if defined(_MSC_VER) && !defined(__cplusplus)
+#define WP_INLINE __inline
+#else
+#define WP_INLINE inline
+#endif
+
 #define WP_VERSION_MAJOR 0
 #define WP_VERSION_MINOR 1
 
@@ -173,7 +179,7 @@ void wp_feed_at(wp_tracker *t, const wp_report *r, double seconds);
 int wp_catch_up(wp_tracker *t, double seconds);
 double wp_repeat_due(const wp_tracker *t);
 
-static inline const wp_output *wp_get(const wp_tracker *t)
+static WP_INLINE const wp_output *wp_get(const wp_tracker *t)
 {
     return &t->out;
 }
@@ -187,6 +193,10 @@ int wp_map_cursor(const wp_output *o, float width, float height, float *x, float
 /* A crosshair (as in Wii Play's Shooting Range): the same pixels per unit on both axes, clamped
  * just inside the screen. Returns 0, leaving x and y alone, while status <= 0 (keep it there). */
 int wp_map_crosshair(const wp_output *o, float width, float height, float *x, float *y);
+
+/* The same crosshair without Wii Play's margins: it reaches every edge of the screen (for a
+ * desktop pointer). */
+int wp_map_crosshair_full(const wp_output *o, float width, float height, float *x, float *y);
 
 #ifdef __cplusplus
 }

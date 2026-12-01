@@ -67,27 +67,10 @@ struct wpl_remote {
     int pending;
     double pending_time;
     double rescan_at;
-    wpl_event queue[QUEUE];
+    wp_event queue[QUEUE];
     int qhead, qlen;
     struct input_event buf[2][CHUNK];
 };
-
-static const char *const button_names[WPL_BUTTON_COUNT] = {
-    "A", "B", "1", "2", "PLUS", "MINUS", "HOME", "UP", "DOWN", "LEFT", "RIGHT", "C", "Z"};
-
-const char *wpl_button_name(wpl_button b)
-{
-    return (unsigned)b < WPL_BUTTON_COUNT ? button_names[b] : "?";
-}
-
-int wpl_button_from_name(const char *name)
-{
-    int i;
-    for (i = 0; i < WPL_BUTTON_COUNT; i++)
-        if (!strcasecmp(name, button_names[i]))
-            return i;
-    return -1;
-}
 
 double wpl_now(void)
 {
@@ -105,9 +88,9 @@ static double event_time(const struct input_event *e)
 #endif
 }
 
-static void push(wpl_remote *r, wpl_event_type type, wpl_button button)
+static void push(wpl_remote *r, wp_event_type type, wp_button button)
 {
-    wpl_event *e;
+    wp_event *e;
     if (r->qlen == QUEUE)
         return;
     e = &r->queue[(r->qhead + r->qlen++) % QUEUE];
@@ -115,31 +98,31 @@ static void push(wpl_remote *r, wpl_event_type type, wpl_button button)
     e->button = button;
 }
 
-static void set_held(wpl_remote *r, wpl_button b, int down)
+static void set_held(wpl_remote *r, wp_button b, int down)
 {
     const unsigned bit = 1u << b;
     if (!!(r->held & bit) == !!down)
         return;
     r->held ^= bit;
-    push(r, down ? WPL_PRESSED : WPL_RELEASED, b);
+    push(r, down ? WP_EVENT_PRESSED : WP_EVENT_RELEASED, b);
 }
 
 static int button_of(int kind, int code)
 {
     if (kind == NODE_NUNCHUK)
-        return code == BTN_C ? WPL_C : code == BTN_Z ? WPL_Z : -1;
+        return code == BTN_C ? WP_BUTTON_C : code == BTN_Z ? WP_BUTTON_Z : -1;
     switch (code) {
-    case BTN_A: return WPL_A;
-    case BTN_B: return WPL_B;
-    case BTN_1: return WPL_ONE;
-    case BTN_2: return WPL_TWO;
-    case KEY_NEXT: return WPL_PLUS;
-    case KEY_PREVIOUS: return WPL_MINUS;
-    case BTN_MODE: return WPL_HOME;
-    case KEY_UP: return WPL_UP;
-    case KEY_DOWN: return WPL_DOWN;
-    case KEY_LEFT: return WPL_LEFT;
-    case KEY_RIGHT: return WPL_RIGHT;
+    case BTN_A: return WP_BUTTON_A;
+    case BTN_B: return WP_BUTTON_B;
+    case BTN_1: return WP_BUTTON_ONE;
+    case BTN_2: return WP_BUTTON_TWO;
+    case KEY_NEXT: return WP_BUTTON_PLUS;
+    case KEY_PREVIOUS: return WP_BUTTON_MINUS;
+    case BTN_MODE: return WP_BUTTON_HOME;
+    case KEY_UP: return WP_BUTTON_UP;
+    case KEY_DOWN: return WP_BUTTON_DOWN;
+    case KEY_LEFT: return WP_BUTTON_LEFT;
+    case KEY_RIGHT: return WP_BUTTON_RIGHT;
     default: return -1;
     }
 }
@@ -298,7 +281,7 @@ static void sync_node(wpl_remote *r, int kind)
         ioctl(fd, EVIOCGKEY(sizeof keys), keys);
         for (i = 0; i < KEY_MAX; i++)
             if ((b = button_of(kind, i)) >= 0)
-                set_held(r, (wpl_button)b, keys[i / 8] >> (i % 8) & 1);
+                set_held(r, (wp_button)b, keys[i / 8] >> (i % 8) & 1);
     }
 }
 
@@ -342,10 +325,10 @@ static void close_node(wpl_remote *r, int kind)
 static void detach_nunchuk(wpl_remote *r)
 {
     close_node(r, NODE_NUNCHUK);
-    set_held(r, WPL_C, 0);
-    set_held(r, WPL_Z, 0);
+    set_held(r, WP_BUTTON_C, 0);
+    set_held(r, WP_BUTTON_Z, 0);
     r->stick[0] = r->stick[1] = 0;
-    push(r, WPL_NUNCHUK_DETACHED, WPL_A);
+    push(r, WP_EVENT_NUNCHUK_DETACHED, WP_BUTTON_A);
 }
 
 static void disconnect(wpl_remote *r)
@@ -353,8 +336,8 @@ static void disconnect(wpl_remote *r)
     int b, k;
     if (!r->connected)
         return;
-    for (b = 0; b < WPL_BUTTON_COUNT; b++)
-        set_held(r, (wpl_button)b, 0);
+    for (b = 0; b < WP_BUTTON_COUNT; b++)
+        set_held(r, (wp_button)b, 0);
     for (k = 0; k < NODE_COUNT; k++)
         close_node(r, k);
     r->connected = 0;
@@ -363,7 +346,7 @@ static void disconnect(wpl_remote *r)
     r->calibrated = 0;
     r->problem[0] = 0;
     wp_feed_at(&r->tracker, NULL, wpl_now());
-    push(r, WPL_DISCONNECTED, WPL_A);
+    push(r, WP_EVENT_DISCONNECTED, WP_BUTTON_A);
     r->rescan_at = wpl_now() + RESCAN_SETTLE;
 }
 
@@ -424,13 +407,13 @@ static void scan(wpl_remote *r)
         r->stick[0] = r->stick[1] = 0;
         read_calibration(r);
         wp_set_calibration(&r->tracker, r->calibrated ? &r->cal : NULL);
-        push(r, WPL_CONNECTED, WPL_A);
+        push(r, WP_EVENT_CONNECTED, WP_BUTTON_A);
     }
     for (i = 0; i < n; i++)
         if (r->node[kinds[i]].fd < 0)
             open_node(r, kinds[i], events[i]);
     if (!had_nunchuk && r->node[NODE_NUNCHUK].fd >= 0)
-        push(r, WPL_NUNCHUK_ATTACHED, WPL_A);
+        push(r, WP_EVENT_NUNCHUK_ATTACHED, WP_BUTTON_A);
 }
 
 /* ---- Reports ----------------------------------------------------------------------------- */
@@ -513,7 +496,7 @@ static void input_event(wpl_remote *r, int kind, const struct input_event *e)
         return;
     }
     if (e->type == EV_KEY && e->value != 2 && (b = button_of(kind, e->code)) >= 0)
-        set_held(r, (wpl_button)b, e->value);
+        set_held(r, (wp_button)b, e->value);
     else if (e->type == EV_ABS && kind == NODE_NUNCHUK && (e->code == ABS_HAT0X || e->code == ABS_HAT0Y))
         r->stick[e->code - ABS_HAT0X] = e->value;
 }
@@ -676,7 +659,7 @@ void wpl_wait(wpl_remote *r, int max_ms)
     poll(&p, 1, t);
 }
 
-int wpl_poll(wpl_remote *r, wpl_event *events, int max)
+int wpl_poll(wpl_remote *r, wp_event *events, int max)
 {
     struct epoll_event ready[NODE_COUNT + 1];
     int n, i, out = 0;

@@ -13,36 +13,11 @@
 #ifndef WIIPOINTER_LINUX_H
 #define WIIPOINTER_LINUX_H
 
-#include "wiipointer.h"
+#include "remote.h"
 
 #ifdef __cplusplus
 extern "C" {
 #endif
-
-typedef enum {
-    WPL_A, WPL_B, WPL_ONE, WPL_TWO, WPL_PLUS, WPL_MINUS, WPL_HOME,
-    WPL_UP, WPL_DOWN, WPL_LEFT, WPL_RIGHT, /* the d-pad, remote pointing at the screen */
-    WPL_C, WPL_Z,                          /* Nunchuk */
-    WPL_BUTTON_COUNT
-} wpl_button;
-
-/* "A", "B", "1", "2", "PLUS", "MINUS", "HOME", "UP", "DOWN", "LEFT", "RIGHT", "C", "Z" */
-const char *wpl_button_name(wpl_button b);
-int wpl_button_from_name(const char *name); /* -1 if unknown; case does not matter */
-
-typedef enum {
-    WPL_CONNECTED = 1,      /* a remote was found and opened */
-    WPL_DISCONNECTED,       /* it went away (held buttons are released first) */
-    WPL_PRESSED,
-    WPL_RELEASED,
-    WPL_NUNCHUK_ATTACHED,
-    WPL_NUNCHUK_DETACHED
-} wpl_event_type;
-
-typedef struct {
-    wpl_event_type type;
-    wpl_button button;      /* WPL_PRESSED, WPL_RELEASED */
-} wpl_event;
 
 typedef struct {
     const char *address;    /* use only this remote ("00:22:AA:8D:D8:66"); NULL: the first found */
@@ -64,7 +39,7 @@ void wpl_wait(wpl_remote *r, int max_ms);
 
 /* Read everything available and update the tracker. Never blocks. Returns how many events it
  * stored in events (at most max; the rest wait for the next call). */
-int wpl_poll(wpl_remote *r, wpl_event *events, int max);
+int wpl_poll(wpl_remote *r, wp_event *events, int max);
 
 /* The pointer, brought up to date (repeating the last report at the Wii's 200 Hz). */
 const wp_output *wpl_pointer(wpl_remote *r);
@@ -72,7 +47,7 @@ wp_tracker *wpl_tracker(wpl_remote *r);
 
 int wpl_connected(const wpl_remote *r);
 const char *wpl_address(const wpl_remote *r);       /* "" while not connected */
-unsigned wpl_held(const wpl_remote *r);             /* bit (1u << wpl_button) per held button */
+unsigned wpl_held(const wpl_remote *r);             /* bit (1u << wp_button) per held button */
 int wpl_nunchuk(const wpl_remote *r, int *x, int *y); /* stick -128..127, y up; 0 if none */
 /* 1 if the accelerometer calibration was read and the accelerometer is in use. */
 int wpl_calibrated(const wpl_remote *r);

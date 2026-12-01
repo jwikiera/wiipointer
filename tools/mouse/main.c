@@ -35,7 +35,7 @@
 
 /* ---- Bindings ---------------------------------------------------------------------------- */
 
-enum { STICK_UP = WPL_BUTTON_COUNT, STICK_DOWN, STICK_LEFT, STICK_RIGHT, SOURCES };
+enum { STICK_UP = WP_BUTTON_COUNT, STICK_DOWN, STICK_LEFT, STICK_RIGHT, SOURCES };
 static const char *const stick_names[4] = {"STICK_UP", "STICK_DOWN", "STICK_LEFT", "STICK_RIGHT"};
 
 enum { ACTION_RECENTRE = KEY_CNT, ACTION_CENTRE_RESET, TARGETS };
@@ -46,6 +46,7 @@ static const char *const action_names[2] = {"recentre", "centre-reset"};
 struct config {
     char path[4096];
     int cursor;                 /* style = cursor (else crosshair) */
+    int wii_margins;            /* margins = wii-play: the crosshair stops short of the edges */
     wp_bar_position bar;
     int filter;                 /* Wii Play's pointer filter */
     int has_centre;
@@ -65,12 +66,12 @@ struct config {
 
 static const char *source_name(int s)
 {
-    return s < WPL_BUTTON_COUNT ? wpl_button_name((wpl_button)s) : stick_names[s - STICK_UP];
+    return s < WP_BUTTON_COUNT ? wp_button_name((wp_button)s) : stick_names[s - STICK_UP];
 }
 
 static int source_from_name(const char *name)
 {
-    int i = wpl_button_from_name(name);
+    int i = wp_button_from_name(name);
     if (i >= 0)
         return i;
     for (i = 0; i < 4; i++)
@@ -128,10 +129,10 @@ static void bind(struct config *c, int source, const char *list)
 static void defaults(struct config *c)
 {
     static const char *const keys[SOURCES] = {
-        [WPL_A] = "BTN_LEFT", [WPL_B] = "BTN_RIGHT", [WPL_ONE] = "BTN_MIDDLE", [WPL_TWO] = "KEY_SPACE",
-        [WPL_PLUS] = "KEY_ENTER", [WPL_MINUS] = "KEY_ESC", [WPL_HOME] = "none",
-        [WPL_UP] = "KEY_UP", [WPL_DOWN] = "KEY_DOWN", [WPL_LEFT] = "KEY_LEFT", [WPL_RIGHT] = "KEY_RIGHT",
-        [WPL_C] = "KEY_LEFTSHIFT", [WPL_Z] = "KEY_SPACE",
+        [WP_BUTTON_A] = "BTN_LEFT", [WP_BUTTON_B] = "BTN_RIGHT", [WP_BUTTON_ONE] = "BTN_MIDDLE", [WP_BUTTON_TWO] = "KEY_SPACE",
+        [WP_BUTTON_PLUS] = "KEY_ENTER", [WP_BUTTON_MINUS] = "KEY_ESC", [WP_BUTTON_HOME] = "none",
+        [WP_BUTTON_UP] = "KEY_UP", [WP_BUTTON_DOWN] = "KEY_DOWN", [WP_BUTTON_LEFT] = "KEY_LEFT", [WP_BUTTON_RIGHT] = "KEY_RIGHT",
+        [WP_BUTTON_C] = "KEY_LEFTSHIFT", [WP_BUTTON_Z] = "KEY_SPACE",
         [STICK_UP] = "KEY_UP", [STICK_DOWN] = "KEY_DOWN", [STICK_LEFT] = "KEY_LEFT", [STICK_RIGHT] = "KEY_RIGHT"};
     int s;
     c->cursor = 0;
@@ -249,6 +250,8 @@ static int load(struct config *c)
             }
         } else if (!strcasecmp(section, "pointer") && !strcasecmp(key, "style")) {
             c->cursor = !strcasecmp(value, "cursor");
+        } else if (!strcasecmp(section, "pointer") && !strcasecmp(key, "margins")) {
+            c->wii_margins = !strcasecmp(value, "wii-play");
         } else if (!strcasecmp(section, "pointer") && !strcasecmp(key, "sensor_bar")) {
             c->bar = !strcasecmp(value, "below") ? WP_BAR_BELOW : WP_BAR_ABOVE;
         } else if (!strcasecmp(section, "pointer") && !strcasecmp(key, "filter")) {
@@ -489,14 +492,20 @@ static void set_keys(struct out *o, const unsigned char *want)
         emit(o->pointer, EV_SYN, SYN_REPORT, 0);
 }
 
+static int place(const struct config *c, const wp_output *p, float w, float h, float *x, float *y)
+{
+    if (c->cursor)
+        return wp_map_cursor(p, w, h, x, y);
+    return c->wii_margins ? wp_map_crosshair(p, w, h, x, y) : wp_map_crosshair_full(p, w, h, x, y);
+}
+
 static void point(struct out *o, const struct config *c, const wp_output *p)
 {
     float x, y;
     int ok;
 #ifdef WITH_X11
     if (!o->print && c->output != OUT_UINPUT && x11_window(&o->x11, c->window_class)) {
-        ok = c->cursor ? wp_map_cursor(p, (float)o->x11.w, (float)o->x11.h, &x, &y)
-                       : wp_map_crosshair(p, (float)o->x11.w, (float)o->x11.h, &x, &y);
+        ok = place(c, p, (float)o->x11.w, (float)o->x11.h, &x, &y);
         if (ok) {
             const int px = (int)(x < 0 ? 0 : x > o->x11.w - 1 ? o->x11.w - 1 : x);
             const int py = (int)(y < 0 ? 0 : y > o->x11.h - 1 ? o->x11.h - 1 : y);
@@ -512,7 +521,7 @@ static void point(struct out *o, const struct config *c, const wp_output *p)
     if (c->output == OUT_X11)
         return;
 #endif
-    ok = c->cursor ? wp_map_cursor(p, 1.0f, 1.0f, &x, &y) : wp_map_crosshair(p, c->aspect, 1.0f, &x, &y);
+    ok = c->cursor ? wp_map_cursor(p, 1.0f, 1.0f, &x, &y) : place(c, p, c->aspect, 1.0f, &x, &y);
     if (!ok)
         return;
     if (!c->cursor)
@@ -641,7 +650,7 @@ int main(int argc, char **argv)
     fprintf(stderr, "waiting for a Wii Remote (press 1 and 2, or the red sync button)\n");
 
     while (!quit) {
-        wpl_event ev[16];
+        wp_event ev[16];
         int n, s, t, changed = 0, x = 0, y = 0;
 
         wpl_wait(remote, cfg.pause_file[0] ? 50 : 100);
@@ -661,34 +670,34 @@ int main(int argc, char **argv)
         while ((n = wpl_poll(remote, ev, 16)) > 0) {
             for (i = 0; i < n; i++) {
                 switch (ev[i].type) {
-                case WPL_CONNECTED:
+                case WP_EVENT_CONNECTED:
                     fprintf(stderr, "connected: %s\n", wpl_address(remote));
                     if (*wpl_problem(remote))
                         fprintf(stderr, "note: %s\n", wpl_problem(remote));
                     break;
-                case WPL_DISCONNECTED:
+                case WP_EVENT_DISCONNECTED:
                     fprintf(stderr, "disconnected\n");
                     break;
-                case WPL_NUNCHUK_ATTACHED:
+                case WP_EVENT_NUNCHUK_ATTACHED:
                     fprintf(stderr, "Nunchuk attached\n");
                     break;
-                case WPL_NUNCHUK_DETACHED:
+                case WP_EVENT_NUNCHUK_DETACHED:
                     fprintf(stderr, "Nunchuk detached\n");
                     break;
-                case WPL_PRESSED:
-                case WPL_RELEASED:
-                    src_down[ev[i].button] = ev[i].type == WPL_PRESSED;
+                case WP_EVENT_PRESSED:
+                case WP_EVENT_RELEASED:
+                    src_down[ev[i].button] = ev[i].type == WP_EVENT_PRESSED;
                     if (o.print)
-                        printf("%s %s\n", wpl_button_name(ev[i].button),
-                               ev[i].type == WPL_PRESSED ? "pressed" : "released");
+                        printf("%s %s\n", wp_button_name(ev[i].button),
+                               ev[i].type == WP_EVENT_PRESSED ? "pressed" : "released");
                     changed = 1;
-                    if (ev[i].type == WPL_PRESSED && !paused && cfg.commands[ev[i].button]) {
+                    if (ev[i].type == WP_EVENT_PRESSED && !paused && cfg.commands[ev[i].button]) {
                         if (o.print)
                             printf("run: %s\n", cfg.commands[ev[i].button]);
                         else
                             run_command(cfg.commands[ev[i].button]);
                     }
-                    if (ev[i].type == WPL_PRESSED && !paused)
+                    if (ev[i].type == WP_EVENT_PRESSED && !paused)
                         for (t = 0; t < cfg.ntargets[ev[i].button]; t++) {
                             const int a = cfg.targets[ev[i].button][t];
                             wp_vec2 c;

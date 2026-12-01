@@ -10,12 +10,12 @@
 #include <stdio.h>
 #include <stdlib.h>
 
-static unsigned long seed = 12345;
+static unsigned long long seed = 12345;
 
 static int rnd(int lo, int hi)
 {
-    seed = seed * 6364136223846793005UL + 1442695040888963407UL;
-    return lo + (int)((seed >> 33) % (unsigned long)(hi - lo + 1));
+    seed = seed * 6364136223846793005ULL + 1442695040888963407ULL;
+    return lo + (int)((seed >> 33) % (unsigned long long)(hi - lo + 1));
 }
 
 /* what libogc's calculate_gforce hands out */

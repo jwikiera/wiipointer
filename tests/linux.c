@@ -99,7 +99,7 @@ static void test_buttons(void)
 {
     wpl_remote *r = fake();
     struct input_event e;
-    wpl_event out[8];
+    wp_event out[8];
     int n;
 
     r->node[NODE_BUTTONS].fd = 1000;
@@ -114,7 +114,7 @@ static void test_buttons(void)
     e = ev(1, EV_KEY, BTN_C, 1); /* from the remote's node: not the Nunchuk's C */
     input_event(r, NODE_BUTTONS, &e);
     CHECK(r->qlen == 3);
-    CHECK(wpl_held(r) == 1u << WPL_MINUS);
+    CHECK(wpl_held(r) == 1u << WP_BUTTON_MINUS);
     n = 0;
     while (r->qlen && n < 8) {
         out[n++] = r->queue[r->qhead];
@@ -122,11 +122,11 @@ static void test_buttons(void)
         r->qlen--;
     }
     CHECK(n == 3);
-    CHECK(out[0].type == WPL_PRESSED && out[0].button == WPL_A);
-    CHECK(out[1].type == WPL_PRESSED && out[1].button == WPL_MINUS);
-    CHECK(out[2].type == WPL_RELEASED && out[2].button == WPL_A);
-    CHECK(wpl_button_from_name("minus") == WPL_MINUS && wpl_button_from_name("2") == WPL_TWO);
-    CHECK(!strcmp(wpl_button_name(WPL_HOME), "HOME"));
+    CHECK(out[0].type == WP_EVENT_PRESSED && out[0].button == WP_BUTTON_A);
+    CHECK(out[1].type == WP_EVENT_PRESSED && out[1].button == WP_BUTTON_MINUS);
+    CHECK(out[2].type == WP_EVENT_RELEASED && out[2].button == WP_BUTTON_A);
+    CHECK(wp_button_from_name("minus") == WP_BUTTON_MINUS && wp_button_from_name("2") == WP_BUTTON_TWO);
+    CHECK(!strcmp(wp_button_name(WP_BUTTON_HOME), "HOME"));
 }
 
 int main(void)
