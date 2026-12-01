@@ -1,8 +1,9 @@
 /* wiipointer core: docs/SPEC.md, section by section.
  *
- * Every float expression here is evaluated exactly as written, in single precision. Do not let
- * the compiler fuse multiply-adds or reassociate (no -ffast-math, -ffp-contract=off); the
- * results then match a Wii's to the last bit.
+ * Every float expression here is evaluated exactly as written, in single precision. The pragmas
+ * below stop GCC, Clang and MSVC from fusing multiply-adds; do not compile with -ffast-math, or
+ * with Clang's -ffp-contract=fast, which ignores pragmas. The results then match a Wii's to the
+ * last bit.
  *
  * SPDX-License-Identifier: MPL-2.0
  * This Source Code Form is subject to the terms of the Mozilla Public License, v. 2.0. If a copy
@@ -21,7 +22,8 @@
 #pragma fp_contract(off)
 #endif
 
-#if defined(FLT_EVAL_METHOD) && FLT_EVAL_METHOD != 0
+/* float computed as double or long double (0, and 16 for targets with half floats, are fine) */
+#if defined(FLT_EVAL_METHOD) && (FLT_EVAL_METHOD == 1 || FLT_EVAL_METHOD == 2)
 #error "wiipointer needs single precision float arithmetic (on 32-bit x86: -msse2 -mfpmath=sse)"
 #endif
 

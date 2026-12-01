@@ -56,7 +56,7 @@ if (wp_map_crosshair(wp_get(&t), w, h, &x, &y))
     draw(x, y);
 ```
 
-Compile without `-ffast-math`.
+Compile without `-ffast-math` (or Clang's `-ffp-contract=fast`).
 
 ## Licence
 

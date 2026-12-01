@@ -28,7 +28,7 @@ jobs:
             os: windows-latest
             cmake_flags: ""
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Dependencies
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libx11-dev libhidapi-dev libudev-dev
@@ -46,12 +46,12 @@ jobs:
     runs-on: ubuntu-latest
     container: devkitpro/devkitppc
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Build
         run: |
           cmake -S . -B build-wii -DCMAKE_TOOLCHAIN_FILE=$DEVKITPRO/cmake/Wii.cmake -DCMAKE_BUILD_TYPE=Release
           cmake --build build-wii --parallel
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: wiipointer-wii-demo
           path: build-wii/sd
