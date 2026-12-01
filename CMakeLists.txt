@@ -76,11 +76,37 @@ install(FILES ${CMAKE_CURRENT_BINARY_DIR}/wiipointer-config.cmake DESTINATION ${
 configure_file(cmake/wiipointer.pc.in wiipointer.pc @ONLY)
 install(FILES ${CMAKE_CURRENT_BINARY_DIR}/wiipointer.pc DESTINATION ${CMAKE_INSTALL_LIBDIR}/pkgconfig)
 
-if(BUILD_TESTING)
-  add_executable(test-vectors tests/vectors.c)
+if(NINTENDO_WII)
+  # Wii homebrew: cmake -B build-wii -DCMAKE_TOOLCHAIN_FILE=$DEVKITPRO/cmake/Wii.cmake
+  add_library(wiipointer-ogc src/ogc.c)
+  target_link_libraries(wiipointer-ogc PUBLIC wiipointer)
+  target_compile_options(wiipointer-ogc PRIVATE ${WIIPOINTER_WARNINGS})
+  install(TARGETS wiipointer-ogc EXPORT wiipointer-targets)
+  install(FILES include/wiipointer/ogc.h DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/wiipointer)
+
+  find_package(ZLIB REQUIRED)
+  dkp_add_embedded_binary_library(wiipointer-vectors tests/data/bar_above.vec.gz tests/data/bar_below.vec.gz)
+  add_executable(wiipointer-demo examples/wii/demo.c tests/replay.c)
+  target_include_directories(wiipointer-demo PRIVATE tests)
+  target_link_libraries(wiipointer-demo PRIVATE wiipointer-ogc wiipointer-vectors ZLIB::ZLIB)
+  target_compile_options(wiipointer-demo PRIVATE ${WIIPOINTER_WARNINGS})
+  ogc_create_dol(wiipointer-demo)
+  # Homebrew Channel folder: copy sd/apps/wiipointer to the SD card's apps folder
+  add_custom_command(TARGET wiipointer-demo POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -E make_directory ${CMAKE_CURRENT_BINARY_DIR}/sd/apps/wiipointer
+    COMMAND ${CMAKE_COMMAND} -E copy ${CMAKE_CURRENT_BINARY_DIR}/wiipointer-demo.dol ${CMAKE_CURRENT_BINARY_DIR}/sd/apps/wiipointer/boot.dol
+    COMMAND ${CMAKE_COMMAND} -E copy ${CMAKE_CURRENT_SOURCE_DIR}/examples/wii/meta.xml ${CMAKE_CURRENT_SOURCE_DIR}/examples/wii/icon.png ${CMAKE_CURRENT_BINARY_DIR}/sd/apps/wiipointer/
+    VERBATIM)
+endif()
+
+if(BUILD_TESTING AND NOT NINTENDO_WII)
+  add_executable(test-vectors tests/vectors.c tests/replay.c)
   target_link_libraries(test-vectors PRIVATE wiipointer)
   add_test(NAME vectors-bar-above COMMAND test-vectors ${CMAKE_CURRENT_SOURCE_DIR}/tests/data/bar_above.vec.gz)
   add_test(NAME vectors-bar-below COMMAND test-vectors ${CMAKE_CURRENT_SOURCE_DIR}/tests/data/bar_below.vec.gz)
+
+  add_executable(test-ogc-cal tests/ogc_cal.c)
+  add_test(NAME ogc-calibration COMMAND test-ogc-cal)
 
   add_executable(test-unit tests/unit.c)
   target_link_libraries(test-unit PRIVATE wiipointer)

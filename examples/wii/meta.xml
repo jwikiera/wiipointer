@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<app version="1">
+  <name>wiipointer</name>
+  <coder>Claude, for jwikiera</coder>
+  <version>0.1.0</version>
+  <short_description>Wii Play's pointer on libogc</short_description>
+  <long_description>Demo of wiipointer, the Wii Remote's IR pointer exactly as Wii games compute it, on libogc. Shows the report rate (200 per second when the remote accepts it), a Shooting Range crosshair or menu cursor, and a self-test that this console computes the pointer bit for bit like Wii Play.
+
+A: crosshair / cursor. 1: run the self-test again. HOME: exit.
+
+https://github.com/jwikiera/wiipointer</long_description>
+</app>
