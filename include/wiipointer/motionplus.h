@@ -36,6 +36,14 @@ typedef struct {
     wp_mp_range fast, slow;
 } wp_mp_calibration;
 
+/* Decode the 32 bytes the MotionPlus keeps at 0x20 of its registers (0xA60020 before activation,
+ * 0xA40020 once active), as the console does: per range zeros 5000 + u16/10, spans s16/10 moved
+ * 4000 away from zero, degrees byte*6 (91 if 0), axis order in memory yaw, roll, pitch. Returns 0,
+ * and the console's fallback (zeros 8192, spans 5333 fast / 5400 slow, 1200 / 270 degrees), when
+ * the CRC-32 the block carries does not match. */
+int wp_mp_calibration_parse(wp_mp_calibration *cal, const uint8_t block[32]);
+void wp_mp_calibration_default(wp_mp_calibration *cal);
+
 /* Slow-mode flags of a sample (the MotionPlus reports each axis in a fine or a coarse range). */
 enum { WP_MP_ROLL_SLOW = 0x02, WP_MP_PITCH_SLOW = 0x04, WP_MP_YAW_SLOW = 0x08 };
 
@@ -44,6 +52,13 @@ typedef struct {
     unsigned flags;    /* WP_MP_*_SLOW */
     int pitch, yaw, roll;  /* raw 14-bit readings */
 } wp_mp_sample;
+
+/* Decode the 6 extension bytes of a report while the MotionPlus is active. Returns 0 if they are
+ * the passed-through extension's data instead (in passthrough mode the two alternate). */
+int wp_mp_decode(const uint8_t ext[6], wp_mp_sample *s);
+
+/* The MotionPlus register write behind the start-up calibration's command: 0x00 to 0xA400F2. */
+#define WP_MP_COMMAND_ADDRESS 0xA400F2u
 
 typedef struct {
     int zero_play;            float zero_play_param;      /* dead zone, turns/s */
@@ -74,6 +89,8 @@ typedef struct {
     float dir[3][3];
 } wp_mp_output;
 
+#define WP_MP_QUEUE 16            /* samples kept between reads, like the console's ring */
+
 /* All fields private. */
 typedef struct {
     wp_mp_settings s;
@@ -97,6 +114,11 @@ typedef struct {
     float zero[3];
     unsigned ring_pos;
     int32_t ring[3][256];
+    /* wp_mp_push / wp_mp_update */
+    wp_mp_sample queue[WP_MP_QUEUE];
+    int queued, held, timed;
+    double arrived, newest[3];
+    int counts[2];
 } wp_mp;
 
 void wp_mp_init(wp_mp *m, const wp_mp_settings *s);
@@ -114,10 +136,27 @@ void wp_mp_set_angle(wp_mp *m, float pitch, float yaw, float roll);
  * the corrections; NULL: none). */
 void wp_mp_read(wp_mp *m, const wp_mp_sample *samples, int n, double dt, int unit, const wp_output *pointer);
 
+/* Feeding it the way the console does, for a live remote: wp_mp_push each sample as it arrives
+ * (t: its arrival time in seconds, any steady clock; a report covering several of the Wii's 5 ms
+ * steps is pushed that many times), then once per frame wp_mp_update, which runs the read: the
+ * samples since the last update except the newest, which waits for the next one (preceded by the
+ * one that waited), with the time per sample measured over the last three updates (the samples'
+ * arrival span over their count, at most 0.3 s). Beyond WP_MP_QUEUE waiting samples the oldest
+ * are dropped. Unit as for wp_mp_read; unit 2 also empties the queue. */
+void wp_mp_push(wp_mp *m, const wp_mp_sample *s, double t);
+void wp_mp_update(wp_mp *m, int unit, const wp_output *pointer);
+
 /* The start-up calibration asks the MotionPlus to run a command; report its outcome here
  * (1 done, -1 failed). wp_mp_command_wanted() is 1 while a command waits to be sent. */
 int wp_mp_command_wanted(const wp_mp *m);
 void wp_mp_command_done(wp_mp *m, int status);
+
+/* 1 until the start-up calibration has finished (the remote must be held still for it, about a
+ * second per step; the outputs move meanwhile but are not yet trustworthy). */
+static WP_INLINE int wp_mp_calibrating(const wp_mp *m)
+{
+    return m->calibrating || m->range_scale[0][0] == 0.0;
+}
 
 static WP_INLINE const wp_mp_output *wp_mp_get(const wp_mp *m)
 {

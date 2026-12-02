@@ -684,6 +684,9 @@ int main(int argc, char **argv)
                 case WP_EVENT_NUNCHUK_DETACHED:
                     fprintf(stderr, "Nunchuk detached\n");
                     break;
+                case WP_EVENT_MOTIONPLUS_ATTACHED:
+                case WP_EVENT_MOTIONPLUS_DETACHED:
+                    break;
                 case WP_EVENT_PRESSED:
                 case WP_EVENT_RELEASED:
                     src_down[ev[i].button] = ev[i].type == WP_EVENT_PRESSED;

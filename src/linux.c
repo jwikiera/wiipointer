@@ -4,7 +4,9 @@
  * (camera slots as ABS_HAT0X..ABS_HAT3Y, raw, 1023 when empty), "... Accelerometer" (ABS_RX..RZ,
  * raw minus 512, uncalibrated) and, while plugged in, "... Nunchuk". It turns the camera and the
  * accelerometer on only while their device is open. Opening them, merging their events back into
- * the remote's reports and reading the calibration the driver ignores is all this file does.
+ * the remote's reports and reading the calibration the driver ignores is most of what this file
+ * does. The MotionPlus likewise runs while "... Motion Plus" is open; its raw data and calibration
+ * are read from the hidraw node, which sees every report the remote sends.
  *
  * SPDX-License-Identifier: MPL-2.0
  * This Source Code Form is subject to the terms of the Mozilla Public License, v. 2.0. If a copy
@@ -29,19 +31,29 @@
 #include <time.h>
 #include <unistd.h>
 
-enum { NODE_BUTTONS, NODE_ACCEL, NODE_IR, NODE_NUNCHUK, NODE_COUNT };
+#include "wiimote.h"
+
+enum { NODE_BUTTONS, NODE_ACCEL, NODE_IR, NODE_NUNCHUK, NODE_MOTIONPLUS, NODE_COUNT };
 
 static const char *const node_names[NODE_COUNT] = {
     "Nintendo Wii Remote", "Nintendo Wii Remote Accelerometer", "Nintendo Wii Remote IR",
-    "Nintendo Wii Remote Nunchuk"};
+    "Nintendo Wii Remote Nunchuk", "Nintendo Wii Remote Motion Plus"};
 
 #define TAG_INOTIFY 100
+#define TAG_RAW 101
 #define QUEUE 64
 #define CHUNK 256
 #define GROUP_GAP 0.001     /* the devices' events from one remote report lie closer than this */
 #define GROUP_WAIT 0.002    /* how long an accelerometer change waits for the IR part */
 #define RESCAN_IDLE 2.0     /* look for a remote this often even without hotplug news */
 #define RESCAN_SETTLE 0.2   /* after a device node appears, give udev time to set permissions */
+#define MP_LIVE 0.25        /* the MotionPlus counts as active this long after the driver's last event */
+#define MP_SETTLE 0.5       /* no MotionPlus samples this long after a Nunchuk comes or goes */
+#define MP_CAL_WAIT 0.5     /* retry the calibration read after this long */
+#define MP_CAL_TRIES 5
+#define MP_ACK_WAIT 0.5     /* the command counts as failed (and is sent again) after this long */
+
+enum { MP_OFF, MP_WAITING, MP_READY };
 
 struct node {
     int fd;
@@ -70,6 +82,23 @@ struct wpl_remote {
     wp_event queue[QUEUE];
     int qhead, qlen;
     struct input_event buf[2][CHUNK];
+    /* the MotionPlus */
+    int mp_wanted;
+    int raw;                /* hidraw: raw reports and memory reads */
+    int mp_state;
+    double mp_live;         /* the driver's last MotionPlus event, plus MP_LIVE */
+    double mp_settle;       /* no samples before this */
+    uint8_t mp_block[32];   /* its calibration, as read */
+    unsigned mp_got;        /* bit 0: bytes 0-15 arrived, bit 1: bytes 16-31 */
+    int mp_tries;
+    double mp_asked;
+    int mp_command;         /* our command write waits for its acknowledgement */
+    double mp_command_at;
+    int mp_have, mp_passed; /* a sample seen; MotionPlus reports since a passed-through one */
+    wp_mp_sample mp_last;
+    int raw_count;          /* data reports in the current second */
+    double raw_since, raw_rate, raw_steps;
+    wp_mp mp;
 };
 
 double wpl_now(void)
@@ -256,6 +285,208 @@ static void read_calibration(wpl_remote *r)
                  "the remote did not send its accelerometer calibration: accelerometer not used");
 }
 
+/* ---- The MotionPlus ---------------------------------------------------------------------- */
+
+static void raw_write(wpl_remote *r, const uint8_t *b, size_t n)
+{
+    if (write(r->raw, b, n) != (ssize_t)n && r->mp_state != MP_READY)
+        snprintf(r->problem, sizeof r->problem, "cannot write to the remote's hidraw node (%s)", strerror(errno));
+}
+
+static void open_raw(wpl_remote *r)
+{
+    char dev[64];
+    struct epoll_event ev;
+
+    r->raw = -1;
+    if (!find_hidraw(r->hid, dev, sizeof dev) || (r->raw = open(dev, O_RDWR | O_NONBLOCK | O_CLOEXEC)) < 0) {
+        snprintf(r->problem, sizeof r->problem,
+                 "cannot open the remote's hidraw node: MotionPlus not used; install udev/70-wiipointer.rules");
+        return;
+    }
+    memset(&ev, 0, sizeof ev);
+    ev.events = EPOLLIN;
+    ev.data.u32 = TAG_RAW;
+    epoll_ctl(r->epoll, EPOLL_CTL_ADD, r->raw, &ev);
+    r->raw_count = 0;
+    r->raw_since = wpl_now();
+    r->raw_rate = r->raw_steps = 0;
+}
+
+static void mp_off(wpl_remote *r)
+{
+    if (r->mp_state == MP_READY)
+        push(r, WP_EVENT_MOTIONPLUS_DETACHED, WP_BUTTON_A);
+    r->mp_state = MP_OFF;
+    r->mp_live = 0;
+    r->mp_got = 0;
+    r->mp_tries = 0;
+    r->mp_command = 0;
+    r->mp_have = 0;
+    r->mp_passed = 0;
+    wp_mp_update(&r->mp, 2, NULL);
+}
+
+static void close_raw(wpl_remote *r)
+{
+    mp_off(r);
+    if (r->raw < 0)
+        return;
+    epoll_ctl(r->epoll, EPOLL_CTL_DEL, r->raw, NULL);
+    close(r->raw);
+    r->raw = -1;
+}
+
+/* 32 bytes at 0xA40020: the active MotionPlus's calibration (two answers of 16) */
+static void ask_mp_calibration(wpl_remote *r)
+{
+    uint8_t out[WM_REPORT_SIZE];
+    r->mp_got = 0;
+    r->mp_asked = wpl_now();
+    r->mp_tries++;
+    raw_write(r, out, wm_read(out, WM_REGISTERS, 0xA40020, 32));
+}
+
+static void mp_calibrated(wpl_remote *r)
+{
+    wp_mp_calibration cal;
+    if (!wp_mp_calibration_parse(&cal, r->mp_block))
+        snprintf(r->problem, sizeof r->problem, "the MotionPlus's calibration is damaged: using the console's defaults");
+    wp_mp_set_calibration(&r->mp, &cal);
+    r->mp_state = MP_READY;
+    push(r, WP_EVENT_MOTIONPLUS_ATTACHED, WP_BUTTON_A);
+}
+
+/* how many of the Wii's 5 ms steps the latest report covers, from the measured report rate */
+static int raw_steps(wpl_remote *r, double t)
+{
+    int n = 1;
+    r->raw_count++;
+    if (t - r->raw_since >= 1.0) {
+        r->raw_rate = r->raw_count / (t - r->raw_since);
+        r->raw_count = 0;
+        r->raw_since = t;
+    }
+    if (r->raw_rate > 0 && r->raw_rate < 190) {
+        r->raw_steps += 200.0 / r->raw_rate;
+        n = (int)r->raw_steps;
+        r->raw_steps -= n;
+        n = n < 1 ? 1 : n > 8 ? 8 : n;
+    }
+    return n;
+}
+
+static void raw_report(wpl_remote *r, const uint8_t *b, size_t len, double t)
+{
+    wm_input in;
+    wp_mp_sample s;
+    int n;
+
+    if (!wm_parse(b, len, &in))
+        return;
+    if (in.id == 0x21) {
+        const unsigned at = in.read_addr;
+        if (r->mp_state != MP_WAITING || (at != 0x0020 && at != 0x0030))
+            return;
+        if (in.read_error || in.read_len != 16) {
+            r->mp_got = 0;              /* asked again after MP_CAL_WAIT */
+            return;
+        }
+        memcpy(r->mp_block + (at - 0x0020), in.read_data, 16);
+        r->mp_got |= at == 0x0020 ? 1u : 2u;
+        if (r->mp_got == 3)
+            mp_calibrated(r);
+        return;
+    }
+    if (in.id == 0x22) {
+        if (r->mp_command && in.ack_report == 0x16) {
+            r->mp_command = 0;
+            wp_mp_command_done(&r->mp, in.ack_error ? -1 : 1);
+        }
+        return;
+    }
+    if (in.id < 0x30)
+        return;
+    n = raw_steps(r, t);
+    if (!in.ext || in.ext_len < 6 || t >= r->mp_live)
+        return;
+    if (wp_mp_decode(in.ext, &s)) {
+        r->mp_last = s;
+        r->mp_have = 1;
+        if (r->mp_passed < 1000)
+            r->mp_passed++;
+    } else if (r->mp_have) {
+        s = r->mp_last;                 /* a passed-through report: the last reading stands */
+        r->mp_passed = 0;
+    } else {
+        return;
+    }
+    if (r->mp_state == MP_OFF) {
+        r->mp_state = MP_WAITING;
+        r->mp_tries = 0;
+        ask_mp_calibration(r);
+    }
+    if (r->mp_state == MP_READY && t >= r->mp_settle)
+        while (n--)
+            wp_mp_push(&r->mp, &s, t);
+}
+
+static void read_raw(wpl_remote *r)
+{
+    uint8_t b[64];
+    ssize_t n;
+    while (r->raw >= 0 && (n = read(r->raw, b, sizeof b)) != 0) {
+        if (n < 0) {
+            if (errno == EINTR)
+                continue;
+            if (errno != EAGAIN)
+                close_raw(r);
+            return;
+        }
+        raw_report(r, b, (size_t)n, wpl_now());
+    }
+}
+
+/* Once per wpl_poll: retries, the start-up calibration's command, then the read itself. */
+static void mp_frame(wpl_remote *r, double now)
+{
+    if (!r->mp_wanted)
+        return;
+    if (r->mp_state != MP_OFF && now >= r->mp_live && r->node[NODE_MOTIONPLUS].fd < 0)
+        mp_off(r);
+    if (r->mp_state == MP_WAITING && r->mp_got != 3 && now - r->mp_asked > MP_CAL_WAIT) {
+        if (r->mp_tries < MP_CAL_TRIES) {
+            ask_mp_calibration(r);
+        } else {
+            memset(r->mp_block, 0, sizeof r->mp_block);   /* fails its check: the defaults */
+            mp_calibrated(r);
+        }
+    }
+    if (r->mp_state != MP_READY)
+        return;
+    if (r->mp_command && now - r->mp_command_at > MP_ACK_WAIT) {
+        r->mp_command = 0;
+        wp_mp_command_done(&r->mp, -1);
+    }
+    if (wp_mp_command_wanted(&r->mp) && !r->mp_command) {
+        /* what the console sends when the start-up calibration asks; without hidraw write
+         * access it counts as done */
+        static const uint8_t zero = 0x00;
+        uint8_t out[WM_REPORT_SIZE];
+        r->mp_command = 1;
+        r->mp_command_at = now;
+        if (write(r->raw, out, wm_write(out, WM_REGISTERS, WP_MP_COMMAND_ADDRESS, &zero, 1)) < 0) {
+            r->mp_command = 0;
+            wp_mp_command_done(&r->mp, 1);
+        }
+    }
+    wp_catch_up(&r->tracker, now);
+    /* while the driver reconfigures it (a Nunchuk came or went) it counts as absent, as in the
+     * hidapi backend's mode switch: samples and time step start afresh afterwards */
+    wp_mp_update(&r->mp, now >= r->mp_live || now < r->mp_settle ? 2 : r->mp_passed < 8 ? 1 : 0,
+                 wp_get(&r->tracker));
+}
+
 /* ---- Device nodes ------------------------------------------------------------------------ */
 
 static void sync_node(wpl_remote *r, int kind)
@@ -324,6 +555,7 @@ static void close_node(wpl_remote *r, int kind)
 
 static void detach_nunchuk(wpl_remote *r)
 {
+    r->mp_settle = wpl_now() + MP_SETTLE;
     close_node(r, NODE_NUNCHUK);
     set_held(r, WP_BUTTON_C, 0);
     set_held(r, WP_BUTTON_Z, 0);
@@ -340,6 +572,7 @@ static void disconnect(wpl_remote *r)
         set_held(r, (wp_button)b, 0);
     for (k = 0; k < NODE_COUNT; k++)
         close_node(r, k);
+    close_raw(r);
     r->connected = 0;
     r->pending = 0;
     r->address[0] = 0;
@@ -385,7 +618,8 @@ static void scan(wpl_remote *r)
         int kind;
         if (strncmp(d->d_name, "event", 5) || (kind = node_kind(d->d_name)) < 0)
             continue;
-        if (r->node[kind].fd >= 0 || !hid_of(d->d_name, hid) || strcmp(hid, r->hid))
+        if (r->node[kind].fd >= 0 || (kind == NODE_MOTIONPLUS && !r->mp_wanted) || !hid_of(d->d_name, hid) ||
+            strcmp(hid, r->hid))
             continue;
         if (snprintf(events[n], sizeof events[n], "%s", d->d_name) < (int)sizeof events[n])
             kinds[n++] = kind;
@@ -408,12 +642,16 @@ static void scan(wpl_remote *r)
         read_calibration(r);
         wp_set_calibration(&r->tracker, r->calibrated ? &r->cal : NULL);
         push(r, WP_EVENT_CONNECTED, WP_BUTTON_A);
+        if (r->mp_wanted)
+            open_raw(r);
     }
     for (i = 0; i < n; i++)
         if (r->node[kinds[i]].fd < 0)
             open_node(r, kinds[i], events[i]);
-    if (!had_nunchuk && r->node[NODE_NUNCHUK].fd >= 0)
+    if (!had_nunchuk && r->node[NODE_NUNCHUK].fd >= 0) {
+        r->mp_settle = wpl_now() + MP_SETTLE;
         push(r, WP_EVENT_NUNCHUK_ATTACHED, WP_BUTTON_A);
+    }
 }
 
 /* ---- Reports ----------------------------------------------------------------------------- */
@@ -548,9 +786,21 @@ static void read_inputs(wpl_remote *r, int kind)
         if (n < 0) {
             if (kind == NODE_NUNCHUK)
                 detach_nunchuk(r);
-            else
+            else if (kind == NODE_MOTIONPLUS) {
+                close_node(r, kind);
+                mp_off(r);
+            } else
                 disconnect(r);
             return;
+        }
+        if (kind == NODE_MOTIONPLUS) {
+            /* only a sign of life: the driver decodes MotionPlus data only while it is active */
+            for (i = 0; i < n; i++)
+                if (ev[i].type == EV_ABS)
+                    r->mp_live = event_time(&ev[i]) + MP_LIVE;
+            if (n < CHUNK)
+                return;
+            continue;
         }
         for (i = 0; i < n; i++)
             input_event(r, kind, &ev[i]);
@@ -589,10 +839,15 @@ wpl_remote *wpl_open(const wp_settings *settings, const wpl_options *options)
         return NULL;
     for (k = 0; k < NODE_COUNT; k++)
         r->node[k].fd = -1;
+    r->raw = -1;
     if (options) {
         r->grab = options->grab;
         if (options->address)
             snprintf(r->want, sizeof r->want, "%s", options->address);
+        if (options->motionplus) {
+            r->mp_wanted = 1;
+            wp_mp_init(&r->mp, options->motionplus);
+        }
     }
     wp_init(&r->tracker, settings, NULL);
     r->epoll = epoll_create1(EPOLL_CLOEXEC);
@@ -623,6 +878,8 @@ void wpl_close(wpl_remote *r)
         return;
     for (k = 0; k < NODE_COUNT; k++)
         close_node(r, k);
+    if (r->raw >= 0)
+        close(r->raw);
     close(r->inotify);
     close(r->epoll);
     free(r);
@@ -661,11 +918,11 @@ void wpl_wait(wpl_remote *r, int max_ms)
 
 int wpl_poll(wpl_remote *r, wp_event *events, int max)
 {
-    struct epoll_event ready[NODE_COUNT + 1];
+    struct epoll_event ready[NODE_COUNT + 2];
     int n, i, out = 0;
     double now;
 
-    n = epoll_wait(r->epoll, ready, NODE_COUNT + 1, 0);
+    n = epoll_wait(r->epoll, ready, NODE_COUNT + 2, 0);
     for (i = 0; i < n; i++)
         if (ready[i].data.u32 == TAG_INOTIFY)
             read_hotplug(r);
@@ -673,10 +930,14 @@ int wpl_poll(wpl_remote *r, wp_event *events, int max)
         read_reports(r);
         read_inputs(r, NODE_BUTTONS);
         read_inputs(r, NODE_NUNCHUK);
+        read_inputs(r, NODE_MOTIONPLUS);
+        read_raw(r);
     }
     now = wpl_now();
     if (r->pending && now - r->pending_time > GROUP_WAIT)
         flush_report(r);
+    if (r->connected)
+        mp_frame(r, now);
     if (r->rescan_at > 0 && now >= r->rescan_at) {
         r->rescan_at = 0;
         scan(r);
@@ -724,6 +985,11 @@ int wpl_nunchuk(const wpl_remote *r, int *x, int *y)
     *x = r->stick[0];
     *y = r->stick[1];
     return 1;
+}
+
+wp_mp *wpl_motionplus(wpl_remote *r)
+{
+    return r->mp_state == MP_READY ? &r->mp : NULL;
 }
 
 int wpl_calibrated(const wpl_remote *r)

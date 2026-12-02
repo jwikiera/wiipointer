@@ -2,8 +2,9 @@
  * kernel's driver, is the better choice).
  *
  * Talks to the remote directly: switches its camera on with the Wii's sensitivity settings, reads
- * its accelerometer calibration, sets up a Nunchuk, and feeds every report to a wp_tracker with
- * the Wii's timing (each report counts for as many 5 ms steps as it covers).
+ * its accelerometer calibration, sets up a Nunchuk (and, when asked, a MotionPlus, with a Nunchuk
+ * passed through it), and feeds every report to a wp_tracker with the Wii's timing (each report
+ * counts for as many 5 ms steps as it covers).
  *
  * Pair the remote in the system's Bluetooth settings first (the red SYNC button). macOS 26 asks
  * for a PIN that can't be typed (the remote's is binary); see the README.
@@ -24,6 +25,7 @@
 #ifndef WIIPOINTER_HID_H
 #define WIIPOINTER_HID_H
 
+#include "motionplus.h"
 #include "remote.h"
 
 #ifdef __cplusplus
@@ -34,6 +36,8 @@ typedef struct {
     const char *address;    /* use only this remote (as hidapi reports its serial number);
                                NULL: the first one found */
     unsigned leds;          /* player LEDs, bit 0 = LED 1; 0: LED 1 */
+    /* use a MotionPlus (attachment or Wii Remote Plus) with these settings; NULL: leave it off */
+    const wp_mp_settings *motionplus;
 } wph_options;
 
 typedef struct wph_remote wph_remote;
@@ -58,6 +62,10 @@ int wph_nunchuk(const wph_remote *r, int *x, int *y); /* stick -128..127, y up; 
 int wph_calibrated(const wph_remote *r);              /* accelerometer calibration read */
 int wph_rate(const wph_remote *r);                    /* reports per second: 100 on Linux,
                                                          about 66 on macOS */
+/* The MotionPlus, fed and read every wph_poll, once active and its calibration read (NULL
+ * otherwise): wp_mp_get for its rates, angle and direction, wp_mp_set_direction to recentre,
+ * wp_mp_calibrating while the start-up calibration runs. */
+wp_mp *wph_motionplus(wph_remote *r);
 void wph_rumble(wph_remote *r, int on);
 /* What is wrong, for the user ("" if nothing). */
 const char *wph_problem(const wph_remote *r);

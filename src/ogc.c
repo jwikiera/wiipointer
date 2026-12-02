@@ -34,6 +34,9 @@ typedef struct {
     int count;      /* reports since `since` */
     u64 since;
     int rate;
+    int mp_wanted;
+    int mp_on;      /* the last report came from an active MotionPlus */
+    wp_mp mp;
 } chan_t;
 
 static chan_t s_chan[WPO_CHANS];
@@ -62,9 +65,13 @@ static void learn_calibration(chan_t *c, const WPADData *d)
 
 static void reset_chan(chan_t *c)
 {
+    const int mp_wanted = c->mp_wanted;
+    const wp_mp_settings mp_settings = c->mp.s;
     int i;
     memset(c, 0, sizeof *c);
     wp_init(&c->tracker, &s_settings, NULL);
+    c->mp_wanted = mp_wanted;
+    wp_mp_init(&c->mp, &mp_settings);
     for (i = 0; i < 3; i++)
         c->axis[i].n = -1;
     c->since = gettime();
@@ -87,9 +94,57 @@ void wpo_init(const wp_settings *settings)
         if (sens >= 1 && sens <= 5)
             s_settings.sensitivity = (int)sens;
     }
-    for (i = 0; i < WPO_CHANS; i++)
+    for (i = 0; i < WPO_CHANS; i++) {
+        s_chan[i].mp_wanted = 0;
+        wp_mp_settings_default(&s_chan[i].mp.s);
         reset_chan(&s_chan[i]);
+    }
     s_nasked = 0;
+}
+
+void wpo_set_motionplus(int chan, const wp_mp_settings *settings)
+{
+    chan_t *c;
+    if (chan < 0 || chan >= WPO_CHANS)
+        return;
+    c = &s_chan[chan];
+    c->mp_wanted = settings != NULL;
+    if (settings)
+        wp_mp_init(&c->mp, settings);
+    c->mp_on = 0;
+    if (c->connected)
+        WPAD_SetMotionPlus(chan, settings != NULL);
+}
+
+/* libwiiuse's motion_plus_event: rx pitch, ry roll, rz yaw; status bit 0 pitch, 1 yaw, 2 roll slow */
+static void motionplus_report(chan_t *c, const WPADData *d, int steps)
+{
+    const double t = (double)ticks_to_microsecs(gettime()) * 1e-6;
+    wp_mp_sample s;
+    memset(&s, 0, sizeof s);
+    if (d->err == WPAD_ERR_NONE) {
+        const struct motion_plus_t *mp = &d->exp.mp;
+        if (d->exp.type != EXP_MOTION_PLUS) {
+            c->mp_on = 0;
+            return;
+        }
+        if (!c->mp_on) {
+            wp_mp_calibration cal;
+            wp_mp_calibration_default(&cal);
+            wp_mp_set_calibration(&c->mp, &cal);
+            c->mp_on = 1;
+        }
+        s.ok = 1;
+        s.pitch = mp->rx & 0x3FFF;
+        s.roll = mp->ry & 0x3FFF;
+        s.yaw = mp->rz & 0x3FFF;
+        s.flags = (mp->status & 1 ? WP_MP_PITCH_SLOW : 0) | (mp->status & 2 ? WP_MP_YAW_SLOW : 0) |
+                  (mp->status & 4 ? WP_MP_ROLL_SLOW : 0);
+    } else if (!c->mp_on) {
+        return;
+    }
+    while (steps--)
+        wp_mp_push(&c->mp, &s, t);
 }
 
 static void on_report(s32 chan, const WPADData *d)
@@ -102,6 +157,8 @@ static void on_report(s32 chan, const WPADData *d)
         return;
     c = &s_chan[chan];
     c->count++;
+    if (c->mp_wanted)
+        motionplus_report(c, d, c->rate > 0 && c->rate < 150 ? 2 : 1);
     if (d->err != WPAD_ERR_NONE) {
         wp_feed(&c->tracker, NULL);
         return;
@@ -178,8 +235,11 @@ int wpo_scan(void)
         if (up && !c->connected) {
             reset_chan(c);
             c->connected = 1;
+            if (c->mp_wanted)
+                WPAD_SetMotionPlus(i, 1);
         } else if (!up && c->connected) {
             c->connected = 0;
+            c->mp_on = 0;
             wp_feed(&c->tracker, NULL);
         }
         any |= up;
@@ -190,6 +250,15 @@ int wpo_scan(void)
         }
     }
     n = WPAD_ReadPending(WPAD_CHAN_ALL, on_report);
+    for (i = 0; i < WPO_CHANS; i++) {
+        chan_t *c = &s_chan[i];
+        if (!c->mp_wanted)
+            continue;
+        /* libogc gives no way to send the MotionPlus the start-up calibration's command */
+        if (wp_mp_command_wanted(&c->mp))
+            wp_mp_command_done(&c->mp, 1);
+        wp_mp_update(&c->mp, c->mp_on ? 0 : 2, wp_get(&c->tracker));
+    }
     /* only once a remote is through libogc's handshake */
     if (any)
         ask_for_fast_reports();
@@ -214,6 +283,11 @@ int wpo_connected(int chan)
 int wpo_rate(int chan)
 {
     return chan >= 0 && chan < WPO_CHANS ? s_chan[chan].rate : 0;
+}
+
+wp_mp *wpo_motionplus(int chan)
+{
+    return chan >= 0 && chan < WPO_CHANS && s_chan[chan].mp_on ? &s_chan[chan].mp : NULL;
 }
 
 int wpo_calibrated(int chan)

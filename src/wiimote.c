@@ -205,3 +205,12 @@ void wm_nunchuk(const uint8_t *e, int *x, int *y, int *c, int *z)
     *z = !(e[5] & 0x01);
     *c = !(e[5] & 0x02);
 }
+
+void wm_nunchuk_passthrough(const uint8_t *e, int *x, int *y, int *c, int *z)
+{
+    /* byte 5: accelerometer low bits 7..4, C 3, Z 2 (both 0 when pressed), MotionPlus data 1 */
+    *x = e[0] - 128;
+    *y = e[1] - 128;
+    *z = !(e[5] & 0x04);
+    *c = !(e[5] & 0x08);
+}

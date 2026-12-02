@@ -11,6 +11,7 @@ and every report and pointer value it produced was recorded in an instrumented D
 - `src/wiipointer.c`: the pointer. C99, no allocation, no I/O.
 - `src/motionplus.c`: MotionPlus as Wii Sports Resort computes it (rotation, angle, direction,
   zero drift: no flat-surface calibration needed). [docs/MOTIONPLUS.md](docs/MOTIONPLUS.md).
+  All three backends feed it when asked (`motionplus` option, `wpo_set_motionplus`).
 - `src/linux.c`: Linux backend (hid-wiimote).
 - `src/ogc.c`: Wii homebrew backend (libogc); 200 reports/s like Wii games (libogc alone: 100).
 - `src/hid.c`: Windows and macOS backend (hidapi; also builds on Linux).
@@ -40,8 +41,8 @@ cmake -S . -B build-wii -DCMAKE_TOOLCHAIN_FILE=$DEVKITPRO/cmake/Wii.cmake && cma
 ```
 
 `build-wii/sd/apps/wiipointer` is a demo for the Homebrew Channel: crosshair or cursor, report
-rate, and a self-test that the console computes the pointer bit for bit like Wii Play (passes on
-a real Wii).
+rate, MotionPlus, and a self-test that the console computes the pointer bit for bit like Wii Play
+(passes on a real Wii) and the MotionPlus like Wii Sports Resort.
 
 In your program: `wpo_init(NULL)` after `WPAD_Init()`, `wpo_scan()` instead of `WPAD_ScanPads()`,
 then `wpo_pointer(chan)`. With a devkitPro Makefile, copy `include/wiipointer/`, `src/wiipointer.c`,

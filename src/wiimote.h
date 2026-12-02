@@ -56,5 +56,7 @@ int wm_parse(const uint8_t *in, size_t len, wm_input *out);
 
 /* The Nunchuk's 6 bytes (after the unencrypted initialisation): stick -128..127 (y up), C, Z. */
 void wm_nunchuk(const uint8_t *ext, int *x, int *y, int *c, int *z);
+/* The same, passed through an active MotionPlus (mode 0x05): bit 1 of byte 5 clear. */
+void wm_nunchuk_passthrough(const uint8_t *ext, int *x, int *y, int *c, int *z);
 
 #endif

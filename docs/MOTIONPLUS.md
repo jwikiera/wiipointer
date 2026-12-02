@@ -23,7 +23,7 @@ MotionPlus, 1 MotionPlus with an extension passed through, 2 none), and the poin
 pitch, bit 3 yaw in slow (fine) mode.
 
 **Factory calibration**: per range (fast, slow) and axis a zero reading `Z` and a span `S`, plus the
-range's degrees `D` (the console reads them from the attachment; 1200 and 270 on the MotionPlus).
+range's degrees `D` (the console reads them from the attachment, section 12; 1200 and 270 on the MotionPlus).
 
 ## 2. Settings
 
@@ -169,7 +169,51 @@ outcome arrives between reads.
 Setting the angle replaces it. Setting the direction replaces both the direction and the read's
 start direction. Wii Sports Resort recentres to the identity at scene starts.
 
-## 11. Verification
+## 11. Feeding it
+
+What the console's input library does around the module, per channel.
+
+**Samples.** One per report the remote sends (every 5 ms on a Wii). A host receiving reports less
+often hands each one over once per 5 ms it covers (the backends: 200 / measured report rate, the
+fraction carried over). A report that failed is an unreadable sample. While an extension is passed
+through (unit 1) every other report carries the extension's data instead; it repeats the last
+MotionPlus reading (not verified on recordings).
+
+**A read**, once per frame, gets the samples received since the previous read, but one behind:
+the newest stays back for the next read, and the one that stayed back last time comes first. At
+most 16 wait; beyond that the oldest are lost. `dt` is the time from the newest sample's arrival
+three reads ago to the newest's arrival now, at most 0.3 s, divided by the number of samples
+received in those three reads. No read happens without new samples.
+
+**The command** the start-up calibration asks for (section 9) is a write of 0x00 to the
+MotionPlus's register 0xF2 (address 0xA400F2); done when the remote acknowledges it, failed when it
+refuses. What it makes the MotionPlus do is not known. The backends count a third refusal in a row
+as done, so a MotionPlus that does not support it still finishes calibrating.
+
+## 12. The attachment
+
+**Finding and activating it** (as Wii Sports Resort does, from the recorded exchange). An inactive
+MotionPlus answers a 2-byte read at 0xA600FE with `xx 05`; the console polls it about once a
+second. Write 0x55 to 0xA600F0, then the mode to 0xA600FE: 0x04 alone, 0x05 passing a Nunchuk
+through. The MotionPlus leaves 0xA6 and becomes the extension at 0xA4; the remote sends a status
+report with the extension bit set. Then: 0x00 to 0xA400FB, read 0xA400FE (`mode 05`), read the
+calibration (32 bytes at 0xA40020), set the reporting mode again. To change modes (a Nunchuk
+plugged into it or pulled out), write 0x55 to 0xA400F0, which deactivates it, and activate again.
+
+**Calibration block**, two ranges of 16 bytes (fast at 0, slow at 16), each: u16 big-endian zeros
+for yaw, roll, pitch; s16 spans for yaw, roll, pitch; one byte degrees / 6; one byte; two bytes of
+check. Per axis `Z = 5000 + (float)zero / 10` and `S = (float)span / 10`, then `S - 4000` if
+negative, else `S + 4000`; `D = byte * 6`, or 91 if the byte is 0. The check: CRC-32 (zlib's) over
+bytes 0..13 and 16..29, against bytes 14, 15, 30, 31 read as one big-endian word. On a mismatch
+the console uses zeros 8192, spans 5333 (fast) and 5400 (slow), 1200 and 270 degrees.
+
+**Data**, the 6 extension bytes of a report: yaw, roll, pitch in bytes 0, 1, 2 (low 8 bits) and
+bits 7..2 of bytes 3, 4, 5 (high 6 bits). Byte 3 bit 1: yaw slow, bit 0: pitch slow. Byte 4 bit 1:
+roll slow, bit 0: an extension is plugged into the MotionPlus. Byte 5 bit 1: set for MotionPlus
+data, clear for a passed-through Nunchuk report (stick in bytes 0 and 1, byte 5 bit 3: C, bit 2:
+Z, both 0 when pressed).
+
+## 13. Verification
 
 `tests/data/mpls_motion.vec.gz` (152 s: still, swings about each axis, fast swings beyond the slow
 range, a drifting zero, the bar out of view) and `mpls_settings.vec.gz` (the same kinds of motion
@@ -177,4 +221,5 @@ with zero play, the reference correction and the tight and loose drift presets s
 turn), 9,744 reads each, recorded from Wii Sports Resort from a cold boot through its start-up
 calibration. `tests/mpls_vectors.c` replays them; every output after every read matches bit for
 bit. Not covered by recordings: unit 1 (an extension passed through), the calibration command
-failing, and unreadable samples after start-up.
+failing, and unreadable samples after start-up. The Wii demo (`examples/wii`) replays both on the
+console's own processor.

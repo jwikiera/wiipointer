@@ -114,6 +114,11 @@ static void test_input(void)
     memset(r + 9, 0xFF, 9);
     CHECK(wm_parse(r, 18, &in) && in.ir[0][0] == (3 << 8 | 0x34) && in.ir[0][1] == (1 << 8 | 0x12));
     CHECK(in.ir[1][0] == 1023 && in.ir[3][1] == 1023);
+
+    /* a Nunchuk passed through a MotionPlus: C pressed (bit 3 clear), Z released (bit 2 set) */
+    memcpy(r, "\x90\x70\x80\x80\x81\xf4", 6);
+    wm_nunchuk_passthrough(r, &x, &y, &c, &z);
+    CHECK(x == 16 && y == -16 && c == 1 && z == 0);
 }
 
 int main(void)

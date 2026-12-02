@@ -294,6 +294,74 @@ static void blend(mat3 out, mat3 a, mat3 b, float t)
     orthonormalize(out, STILL_LIMIT);
 }
 
+/* ---- The attachment's calibration and data ------------------------------------------------ */
+
+static uint32_t crc32_update(uint32_t crc, const uint8_t *p, size_t n)
+{
+    int k;
+    while (n--) {
+        crc ^= *p++;
+        for (k = 0; k < 8; k++)
+            crc = crc & 1 ? (crc >> 1) ^ 0xEDB88320u : crc >> 1;
+    }
+    return crc;
+}
+
+void wp_mp_calibration_default(wp_mp_calibration *cal)
+{
+    int i;
+    for (i = 0; i < 3; i++) {
+        cal->fast.zero[i] = cal->slow.zero[i] = 8192.0f;
+        cal->fast.scale[i] = 5333.0f;
+        cal->slow.scale[i] = 5400.0f;
+    }
+    cal->fast.degrees = 1200;
+    cal->slow.degrees = 270;
+}
+
+static void parse_range(wp_mp_range *r, const uint8_t *b)
+{
+    /* in memory: yaw, roll, pitch zeros, then yaw, roll, pitch spans, then degrees / 6 */
+    static const int axis_at[3] = {1, 2, 0};
+    int k;
+    for (k = 0; k < 3; k++) {
+        const int axis = axis_at[k];
+        const int zero = b[2 * k] << 8 | b[2 * k + 1];
+        const int span = (int16_t)(b[6 + 2 * k] << 8 | b[7 + 2 * k]);
+        float scale = (float)span / 10.0f;
+        r->zero[axis] = 5000.0f + (float)zero / 10.0f;
+        r->scale[axis] = scale < 0.0f ? scale - 4000.0f : 4000.0f + scale;
+    }
+    r->degrees = b[12] * 6;
+    if (r->degrees == 0)
+        r->degrees = 91;
+}
+
+int wp_mp_calibration_parse(wp_mp_calibration *cal, const uint8_t b[32])
+{
+    uint32_t crc = crc32_update(0xFFFFFFFFu, b, 14);
+    crc = crc32_update(crc, b + 16, 14) ^ 0xFFFFFFFFu;
+    wp_mp_calibration_default(cal);
+    if (crc != ((uint32_t)b[14] << 24 | (uint32_t)b[15] << 16 | (uint32_t)b[30] << 8 | b[31]))
+        return 0;
+    parse_range(&cal->fast, b);
+    parse_range(&cal->slow, b + 16);
+    return 1;
+}
+
+int wp_mp_decode(const uint8_t e[6], wp_mp_sample *s)
+{
+    if (!(e[5] & 0x02))
+        return 0;
+    s->ok = 1;
+    s->yaw = e[0] | (e[3] >> 2) << 8;
+    s->roll = e[1] | (e[4] >> 2) << 8;
+    s->pitch = e[2] | (e[5] >> 2) << 8;
+    s->flags = (e[3] & 0x02 ? WP_MP_YAW_SLOW : 0) | (e[3] & 0x01 ? WP_MP_PITCH_SLOW : 0) |
+               (e[4] & 0x02 ? WP_MP_ROLL_SLOW : 0);
+    return 1;
+}
+
 /* ---- State ------------------------------------------------------------------------------- */
 
 void wp_mp_set_settings(wp_mp *m, const wp_mp_settings *s)
@@ -384,6 +452,50 @@ static void use_calibration(wp_mp *m)
     }
     m->command = 1;
     start_calibration(m);
+}
+
+/* ---- Feeding ----------------------------------------------------------------------------- */
+
+void wp_mp_push(wp_mp *m, const wp_mp_sample *s, double t)
+{
+    if (!m->timed) {
+        m->newest[0] = m->newest[1] = m->newest[2] = t;
+        m->timed = 1;
+    }
+    if (m->queued == WP_MP_QUEUE) {
+        memmove(m->queue, m->queue + 1, (WP_MP_QUEUE - 1) * sizeof *m->queue);
+        m->queued--;
+        m->held = 0;
+    }
+    m->queue[m->queued++] = *s;
+    m->arrived = t;
+}
+
+void wp_mp_update(wp_mp *m, int unit, const wp_output *pointer)
+{
+    const int fresh = m->queued - m->held;
+    double span;
+    int count;
+
+    if (fresh <= 0 || unit >= 2) {
+        if (unit != m->unit)
+            wp_mp_read(m, NULL, 0, 0.0, unit, pointer);
+        if (unit >= 2)
+            m->queued = m->held = m->timed = 0;
+        return;
+    }
+    span = m->arrived - m->newest[2];
+    m->newest[2] = m->newest[1];
+    m->newest[1] = m->newest[0];
+    m->newest[0] = m->arrived;
+    count = fresh + m->counts[0] + m->counts[1];
+    m->counts[1] = m->counts[0];
+    m->counts[0] = fresh;
+    if (span > 0.3)
+        span = 0.3;
+    wp_mp_read(m, m->queue, m->queued - 1, span / count, unit, pointer);
+    m->queue[0] = m->queue[m->queued - 1];
+    m->queued = m->held = 1;
 }
 
 /* ---- One sample -------------------------------------------------------------------------- */

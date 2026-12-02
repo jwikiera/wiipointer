@@ -43,6 +43,7 @@ static wpl_remote *fake(void)
     for (k = 0; k < NODE_COUNT; k++)
         r.node[k].fd = -1;
     r.node[NODE_IR].fd = r.node[NODE_ACCEL].fd = 1000; /* "open"; never read here */
+    r.raw = -1;
     r.connected = r.calibrated = 1;
     r.cal = cal;
     for (i = 0; i < 8; i++)
@@ -129,10 +130,73 @@ static void test_buttons(void)
     CHECK(!strcmp(wp_button_name(WP_BUTTON_HOME), "HOME"));
 }
 
+/* A 0x37 report whose extension bytes are e */
+static void report37(wpl_remote *r, const uint8_t e[6], double t)
+{
+    uint8_t b[22];
+    memset(b, 0, sizeof b);
+    b[0] = 0x37;
+    memcpy(b + 16, e, 6);
+    raw_report(r, b, sizeof b, t);
+}
+
+static void test_motionplus(void)
+{
+    /* Dolphin's MotionPlus calibration (see tests/unit.c), as two memory-read answers */
+    static const uint8_t block[32] = {
+        0x80, 0x00, 0x80, 0x00, 0x80, 0x00, 0x3c, 0x00, 0xc4, 0x00, 0x3c, 0x00, 0xc8, 0x0b, 0x3f, 0x4f,
+        0x80, 0x00, 0x80, 0x00, 0x80, 0x00, 0x3c, 0x00, 0xc4, 0x00, 0x3c, 0x00, 0x2d, 0xe9, 0xc9, 0xc1};
+    static const uint8_t mp[6] = {0x10, 0x20, 0x30, 0x80 | 0x3, 0x80 | 0x2, 0x80 | 0x2};
+    static const uint8_t nunchuk[6] = {0x80, 0x80, 0x80, 0x80, 0x80, 0x0c}; /* passed through */
+    wpl_remote *r = fake();
+    wp_mp_settings s;
+    uint8_t answer[22];
+    int k, events = r->qlen;
+
+    wp_mp_settings_default(&s);
+    r->mp_wanted = 1;
+    wp_mp_init(&r->mp, &s);
+    r->raw_since = 1.0;     /* no report rate measured yet: one 5 ms step per report */
+    report37(r, mp, 1.0);
+    CHECK(r->mp_state == MP_OFF);           /* the driver has not shown it active yet */
+    r->mp_live = 100.0;
+    report37(r, mp, 1.01);
+    CHECK(r->mp_state == MP_WAITING && r->mp_tries == 1);
+    CHECK(!wpl_motionplus(r));
+    for (k = 0; k < 2; k++) {
+        memset(answer, 0, sizeof answer);
+        answer[0] = 0x21;
+        answer[3] = 0xF0;
+        answer[4] = 0x00;
+        answer[5] = (uint8_t)(0x20 + 16 * k);
+        memcpy(answer + 6, block + 16 * k, 16);
+        raw_report(r, answer, sizeof answer, 1.02);
+    }
+    CHECK(r->mp_state == MP_READY && wpl_motionplus(r) == &r->mp);
+    CHECK(r->qlen == events + 1 && r->queue[(r->qhead + events) % QUEUE].type == WP_EVENT_MOTIONPLUS_ATTACHED);
+    CHECK(r->mp.cal.fast.scale[2] == -5536.0f && r->mp.cal.slow.degrees == 270);
+    for (k = 0; k < 6; k++)
+        report37(r, k % 2 ? nunchuk : mp, 1.03 + 0.005 * k);
+    CHECK(r->mp.queued == 6);
+    CHECK(r->mp.queue[1].yaw == r->mp.queue[0].yaw && r->mp.queue[0].yaw == (0x20 << 8 | 0x10));
+    CHECK(r->mp.queue[0].flags == (WP_MP_YAW_SLOW | WP_MP_PITCH_SLOW | WP_MP_ROLL_SLOW));
+    mp_frame(r, 1.06);
+    CHECK(r->mp.unit == 1);                 /* passthrough seen */
+    CHECK(r->mp.queued == 1 && r->mp.held == 1);
+    CHECK(wp_mp_calibrating(&r->mp));
+    for (k = 0; k < 10; k++)
+        report37(r, mp, 1.07 + 0.005 * k);
+    mp_frame(r, 1.12);
+    CHECK(r->mp.unit == 0);
+    close_raw(r);
+    CHECK(r->mp_state == MP_OFF && !wpl_motionplus(r) && r->mp.unit == 2);
+}
+
 int main(void)
 {
     test_merging();
     test_buttons();
+    test_motionplus();
     printf("linux: %s\n", failures ? "FAILED" : "ok");
     return failures != 0;
 }

@@ -235,6 +235,70 @@ static void test_motionplus_api(void)
     CHECK(wp_mp_get(&m)->dir[0][1] == 1.0f);
 }
 
+/* wp_mp_push / wp_mp_update: the newest sample waits a read; dt over the last three reads */
+static void test_motionplus_feeding(void)
+{
+    wp_mp_settings s;
+    wp_mp_calibration cal;
+    wp_mp m;
+    wp_mp_sample smp;
+    int i;
+    memset(&smp, 0, sizeof smp);
+    smp.ok = 1;
+    smp.pitch = smp.yaw = smp.roll = 8192;
+    wp_mp_settings_default(&s);
+    wp_mp_init(&m, &s);
+    wp_mp_calibration_default(&cal);
+    wp_mp_set_calibration(&m, &cal);
+    for (i = 0; i < 3; i++) {
+        smp.yaw = 8192 + i;
+        wp_mp_push(&m, &smp, 10.0 + 0.005 * i);
+    }
+    wp_mp_update(&m, 0, NULL);
+    CHECK(m.ring_pos == 2);                 /* the third waits */
+    CHECK(m.queued == 1 && m.held == 1 && m.queue[0].yaw == 8194);
+    CHECK(m.dt == (float)(0.010 / 3));
+    for (i = 3; i < 6; i++)
+        wp_mp_push(&m, &smp, 10.0 + 0.005 * i);
+    wp_mp_update(&m, 0, NULL);
+    CHECK(m.ring_pos == 5);                 /* the one that waited, then two of three */
+    CHECK(m.dt == (float)(0.025 / 6));
+    wp_mp_update(&m, 0, NULL);              /* nothing new: no read */
+    CHECK(m.ring_pos == 5);
+    for (i = 0; i < 20; i++)                /* more than the queue holds: the oldest are lost */
+        wp_mp_push(&m, &smp, 10.1);
+    CHECK(m.queued == WP_MP_QUEUE && m.held == 0);
+    wp_mp_update(&m, 2, NULL);              /* gone: the queue empties */
+    CHECK(m.queued == 0 && m.unit == 2 && wp_mp_calibrating(&m));
+}
+
+static void test_motionplus_calibration(void)
+{
+    /* Dolphin's emulated MotionPlus block, as Wii Sports Resort read it (0xA40020, 32 bytes); the
+     * game turned it into zeros 8276.8, spans 5536 (pitch, yaw) and -5536 (roll), 1200 / 270 deg */
+    static const uint8_t block[32] = {
+        0x80, 0x00, 0x80, 0x00, 0x80, 0x00, 0x3c, 0x00, 0xc4, 0x00, 0x3c, 0x00, 0xc8, 0x0b, 0x3f, 0x4f,
+        0x80, 0x00, 0x80, 0x00, 0x80, 0x00, 0x3c, 0x00, 0xc4, 0x00, 0x3c, 0x00, 0x2d, 0xe9, 0xc9, 0xc1};
+    static const uint8_t data[6] = {0x34, 0x12, 0x78, 0x03 << 2 | 0x2, 0x05 << 2 | 0x2, 0x1f << 2 | 0x2};
+    uint8_t bad[32];
+    wp_mp_calibration c;
+    wp_mp_sample smp;
+    CHECK(wp_mp_calibration_parse(&c, block));
+    CHECK(bits(c.fast.zero[0]) == bits(8276.8f) && c.fast.zero[1] == c.fast.zero[0] && c.slow.zero[2] == c.fast.zero[0]);
+    CHECK(c.fast.scale[0] == 5536.0f && c.fast.scale[1] == 5536.0f && c.fast.scale[2] == -5536.0f);
+    CHECK(c.fast.degrees == 1200 && c.slow.degrees == 270);
+    memcpy(bad, block, 32);
+    bad[3] ^= 1;
+    CHECK(!wp_mp_calibration_parse(&c, bad));
+    CHECK(c.fast.zero[0] == 8192.0f && c.fast.scale[1] == 5333.0f && c.slow.scale[2] == 5400.0f && c.slow.degrees == 270);
+    CHECK(wp_mp_decode(data, &smp) && smp.ok);
+    CHECK(smp.yaw == (0x03 << 8 | 0x34) && smp.roll == (0x05 << 8 | 0x12) && smp.pitch == (0x1f << 8 | 0x78));
+    CHECK(smp.flags == (WP_MP_YAW_SLOW | WP_MP_ROLL_SLOW));
+    memcpy(bad, data, 6);
+    bad[5] &= ~0x02;     /* passed-through extension data */
+    CHECK(!wp_mp_decode(bad, &smp));
+}
+
 int main(void)
 {
     test_calibration();
@@ -246,6 +310,8 @@ int main(void)
     test_recentre();
     test_mapping();
     test_motionplus_api();
+    test_motionplus_calibration();
+    test_motionplus_feeding();
     printf("unit: %s\n", failures ? "FAILED" : "ok");
     return failures != 0;
 }

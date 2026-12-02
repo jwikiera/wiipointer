@@ -18,6 +18,7 @@
 #ifndef WIIPOINTER_OGC_H
 #define WIIPOINTER_OGC_H
 
+#include "motionplus.h"
 #include "wiipointer.h"
 
 #ifdef __cplusplus
@@ -44,6 +45,14 @@ int wpo_rate(int chan);
 /* 1 once the accelerometer calibration is known. libogc keeps it private, so it is worked out
  * from the first readings; until then the accelerometer is not used. */
 int wpo_calibrated(int chan);
+
+/* Use the MotionPlus of remote chan (attachment or Wii Remote Plus) with these settings, or stop
+ * (NULL). libogc activates it alone (a Nunchuk plugged into it is not passed through) and keeps the
+ * attachment's memory private, so its readings are converted with the console's default
+ * calibration; the zero is learnt anyway (start-up calibration and zero drift). */
+void wpo_set_motionplus(int chan, const wp_mp_settings *settings);
+/* The MotionPlus of remote chan, fed and read every wpo_scan, while it reports (NULL otherwise). */
+wp_mp *wpo_motionplus(int chan);
 
 /* Ask remotes for 200 reports per second, as Wii games do (Bluetooth sniff mode with a 5 ms
  * interval); libogc alone leaves them at 100. On by default; applies to remotes that connect

@@ -1,5 +1,5 @@
-/* wiipointer demo for the Wii: Wii Play's pointer on libogc, and a self-test that this console
- * computes it bit for bit like the game.
+/* wiipointer demo for the Wii: Wii Play's pointer on libogc, the MotionPlus, and a self-test that
+ * this console computes both bit for bit like the games (Wii Play, Wii Sports Resort).
  *
  * SPDX-License-Identifier: MPL-2.0
  * This Source Code Form is subject to the terms of the Mozilla Public License, v. 2.0. If a copy
@@ -17,6 +17,9 @@
 
 #include "bar_above_vec_gz.h"
 #include "bar_below_vec_gz.h"
+#include "mpls_motion_vec_gz.h"
+#include "mpls_replay.h"
+#include "mpls_settings_vec_gz.h"
 #include "replay.h"
 #include "wiipointer/ogc.h"
 
@@ -29,6 +32,7 @@ static int fbw, fbh;
 typedef struct {
     s32 done, ok;
     s32 reports[2], exact[2];
+    s32 reads[2], reads_exact[2];   /* MotionPlus */
 } selftest_t;
 
 /* Also read by the instrumented emulator at a breakpoint on wp_demo_selftest_done. */
@@ -86,6 +90,21 @@ static void selftest(void)
         wp_demo_selftest.reports[i] = (s32)r.reports;
         wp_demo_selftest.exact[i] = (s32)r.exact;
     }
+    for (i = 0; i < 2; i++) {
+        static const u8 *const mdata[2] = {mpls_motion_vec_gz, mpls_settings_vec_gz};
+        const size_t msize[2] = {mpls_motion_vec_gz_size, mpls_settings_vec_gz_size};
+        wpm_result r;
+        char *text = gunzip(mdata[i], msize[i]);
+        memset(&r, 0, sizeof r);
+        if (text) {
+            ok &= wpm_replay(text, &r, 0);
+            free(text);
+        } else {
+            ok = 0;
+        }
+        wp_demo_selftest.reads[i] = (s32)r.reads;
+        wp_demo_selftest.reads_exact[i] = (s32)r.exact;
+    }
     wp_demo_selftest.ok = ok;
     wp_demo_selftest.done = 1;
     wp_demo_selftest_done(&wp_demo_selftest);
@@ -142,8 +161,10 @@ int main(void)
     const int wide = CONF_GetAspectRatio() == CONF_ASPECT_16_9;
     const int bar_top = CONF_GetSensorBarPosition() == CONF_SENSORBAR_TOP;
     const float W = wide ? 480.0f * 16.0f / 9.0f : 640.0f, H = 480.0f; /* the screen's shape */
+    static const float identity[3][3] = {{1, 0, 0}, {0, 1, 0}, {0, 0, 1}};
     int style_cursor = 0, mark_x = -100, mark_y = -100, mark_cursor = 0;
     float x = W / 2, y = H / 2;
+    wp_mp_settings mp_settings;
 
     VIDEO_Init();
     rmode = VIDEO_GetPreferredMode(NULL);
@@ -162,6 +183,10 @@ int main(void)
     WPAD_Init();
     WPAD_SetDataFormat(WPAD_CHAN_ALL, WPAD_FMT_BTNS_ACC_IR);
     wpo_init(NULL);
+    wp_mp_settings_default(&mp_settings);
+    mp_settings.aiming = 1;                 /* as Wii Sports Resort runs it */
+    mp_settings.bar_on_top = bar_top;
+    wpo_set_motionplus(0, &mp_settings);
 
     printf("\x1b[2J");
     line(2, "wiipointer: Wii Play's pointer on libogc");
@@ -180,6 +205,8 @@ int main(void)
             break;
         if (down & WPAD_BUTTON_A)
             style_cursor = !style_cursor;
+        if ((down & WPAD_BUTTON_2) && wpo_motionplus(0))
+            wp_mp_set_direction(wpo_motionplus(0), identity);
         if (down & WPAD_BUTTON_1) {
             line(8, "Self-test: running...");
             VIDEO_WaitVSync();
@@ -220,12 +247,25 @@ int main(void)
              atan2f(o->roll.y, o->roll.x) * 57.29578f);
         line(6, "Style: %s, sensor bar %s the TV (Wii settings), %s", style_cursor ? "menu cursor" : "Shooting Range crosshair",
              bar_top ? "above" : "below", wide ? "16:9" : "4:3");
-        if (wp_demo_selftest.done)
-            line(8, "Self-test: %s  (bar above %d/%d, bar below %d/%d bit-exact)",
+        if (wpo_motionplus(0)) {
+            const wp_mp *m = wpo_motionplus(0);
+            const wp_mp_output *g = wp_mp_get(m);
+            line(7, "MotionPlus: %+5.0f %+5.0f %+5.0f deg/s, aim %+.2f %+.2f %+.2f%s", g->rate[0] * 360.0f,
+                 g->rate[1] * 360.0f, g->rate[2] * 360.0f, g->dir[2][0], g->dir[2][1], g->dir[2][2],
+                 wp_mp_calibrating(m) ? ", calibrating (hold still)" : "");
+        } else {
+            line(7, "MotionPlus: none");
+        }
+        if (wp_demo_selftest.done) {
+            line(8, "Self-test: %s  (pointer: bar above %d/%d, bar below %d/%d bit-exact)",
                  wp_demo_selftest.ok ? "PASS" : "FAIL", (int)wp_demo_selftest.exact[0],
                  (int)wp_demo_selftest.reports[0], (int)wp_demo_selftest.exact[1],
                  (int)wp_demo_selftest.reports[1]);
-        line(10, "A: crosshair / cursor   1: self-test again   HOME: exit");
+            line(9, "           (MotionPlus: motion %d/%d, settings %d/%d bit-exact)",
+                 (int)wp_demo_selftest.reads_exact[0], (int)wp_demo_selftest.reads[0],
+                 (int)wp_demo_selftest.reads_exact[1], (int)wp_demo_selftest.reads[1]);
+        }
+        line(11, "A: crosshair / cursor   1: self-test again   2: recentre MotionPlus   HOME: exit");
         VIDEO_WaitVSync();
     }
     WPAD_Shutdown();

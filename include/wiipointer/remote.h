@@ -30,7 +30,9 @@ typedef enum {
     WP_EVENT_PRESSED,
     WP_EVENT_RELEASED,
     WP_EVENT_NUNCHUK_ATTACHED,
-    WP_EVENT_NUNCHUK_DETACHED
+    WP_EVENT_NUNCHUK_DETACHED,
+    WP_EVENT_MOTIONPLUS_ATTACHED,   /* active and calibrated from its memory (when asked for) */
+    WP_EVENT_MOTIONPLUS_DETACHED
 } wp_event_type;
 
 typedef struct {
