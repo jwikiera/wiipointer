@@ -5,6 +5,7 @@
  * This Source Code Form is subject to the terms of the Mozilla Public License, v. 2.0. If a copy
  * of the MPL was not distributed with this file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 #include "wiipointer/wiipointer.h"
+#include "wiipointer/motionplus.h"
 
 #include <math.h>
 #include <stdio.h>
@@ -211,6 +212,29 @@ static void test_mapping(void)
     CHECK(!wp_map_crosshair(&o, 100, 100, &x, &y) && x == 75);
 }
 
+static void test_motionplus_api(void)
+{
+    static const float tilted[3][3] = {{0.0f, 1.0f, 0.0f}, {-1.0f, 0.0f, 0.0f}, {0.0f, 0.0f, 1.0f}};
+    wp_mp_settings s;
+    wp_mp m;
+    wp_mp_settings_default(&s);
+    CHECK(s.zero_drift && !s.zero_play && s.acc_correction && s.dpd_correction && !s.dir_correction);
+    CHECK(s.drift_tolerance == 0.01f && s.drift_window == 200 && s.drift_rate == 0.02f && s.damping == 0.6f);
+    wp_mp_drift_tight(&s);
+    CHECK(s.drift_tolerance == 0.005f && s.drift_rate == 0.01f);
+    wp_mp_drift_loose(&s);
+    CHECK(s.drift_tolerance == 0.02f && s.drift_rate == 0.04f);
+    wp_mp_init(&m, &s);
+    CHECK(wp_mp_get(&m)->dir[0][0] == 1.0f && wp_mp_get(&m)->dir[2][2] == 1.0f && wp_mp_get(&m)->angle[1] == 0.0f);
+    wp_mp_set_angle(&m, 0.25f, -0.5f, 1.0f);
+    CHECK(wp_mp_get(&m)->angle[0] == 0.25f && wp_mp_get(&m)->angle[1] == -0.5f && wp_mp_get(&m)->angle[2] == 1.0f);
+    wp_mp_set_direction(&m, tilted);
+    CHECK(wp_mp_get(&m)->dir[0][1] == 1.0f && wp_mp_get(&m)->dir[1][0] == -1.0f);
+    CHECK(!wp_mp_command_wanted(&m));   /* not calibrating */
+    wp_mp_read(&m, NULL, 0, 0.005, 0, NULL);   /* no samples: nothing changes */
+    CHECK(wp_mp_get(&m)->dir[0][1] == 1.0f);
+}
+
 int main(void)
 {
     test_calibration();
@@ -221,6 +245,7 @@ int main(void)
     test_timing();
     test_recentre();
     test_mapping();
+    test_motionplus_api();
     printf("unit: %s\n", failures ? "FAILED" : "ok");
     return failures != 0;
 }

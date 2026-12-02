@@ -5,9 +5,12 @@ The Wii Remote's IR pointer, exactly as the Wii computes it.
 Written by Claude (Anthropic's AI), reverse engineered from Wii Play: its pointer code was studied
 and every report and pointer value it produced was recorded in an instrumented Dolphin.
 [docs/SPEC.md](docs/SPEC.md) describes the behaviour; the code matches Wii Play bit for bit on
-28,000 recorded reports (`ctest`).
+28,000 recorded reports, and Wii Sports Resort's MotionPlus processing on 19,000 recorded reads
+(`ctest`).
 
 - `src/wiipointer.c`: the pointer. C99, no allocation, no I/O.
+- `src/motionplus.c`: MotionPlus as Wii Sports Resort computes it (rotation, angle, direction,
+  zero drift: no flat-surface calibration needed). [docs/MOTIONPLUS.md](docs/MOTIONPLUS.md).
 - `src/linux.c`: Linux backend (hid-wiimote).
 - `src/ogc.c`: Wii homebrew backend (libogc); 200 reports/s like Wii games (libogc alone: 100).
 - `src/hid.c`: Windows and macOS backend (hidapi; also builds on Linux).
