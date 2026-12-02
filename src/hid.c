@@ -84,6 +84,8 @@ struct wph_remote {
     int waiting, tries;
     double sent_at;
     int count, rate;
+    double rate_exact;      /* reports per second, measured over the last second */
+    double steps;           /* 5 ms steps owed to the tracker, fractions carried over */
     double since, rescan_at;
     uint8_t stash[WM_REPORT_SIZE];
     int stash_len;
@@ -355,6 +357,7 @@ static void find_remote(wph_remote *r)
     r->held = 0;
     r->extension = r->nunchuk = r->calibrated = 0;
     r->count = r->rate = 0;
+    r->rate_exact = r->steps = 0;
     r->since = now();
     wp_reset(&r->tracker);
     wp_set_calibration(&r->tracker, NULL);
@@ -439,9 +442,16 @@ static void handle(wph_remote *r, const uint8_t *buf, int len)
             set_held(r, NUNCHUK_BUTTONS, (c ? 1u << WP_BUTTON_C : 0) | (z ? 1u << WP_BUTTON_Z : 0));
         }
         if (rep.flags) {
-            wp_feed(&r->tracker, &rep);
-            /* 100 reports per second (a PC's Bluetooth): the second 5 ms step repeats the report */
-            if (r->rate > 0 && r->rate < 150)
+            /* The Wii steps its filters every 5 ms. A report covers 200 / rate of those steps
+             * (2 at a PC's usual 100 per second, 3 at macOS's 66): repeat it for each. */
+            int n = 1;
+            if (r->rate_exact > 0 && r->rate_exact < 190) {
+                r->steps += 200.0 / r->rate_exact;
+                n = (int)r->steps;
+                r->steps -= n;
+                n = n < 1 ? 1 : n > 8 ? 8 : n;
+            }
+            while (n--)
                 wp_feed(&r->tracker, &rep);
         }
     }
@@ -526,7 +536,8 @@ int wph_poll(wph_remote *r, wp_event *events, int max)
     }
     pump(r);
     if (r->connected && t - r->since >= 1.0) {
-        r->rate = (int)(r->count / (t - r->since) + 0.5);
+        r->rate_exact = r->count / (t - r->since);
+        r->rate = (int)(r->rate_exact + 0.5);
         r->count = 0;
         r->since = t;
     }

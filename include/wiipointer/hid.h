@@ -3,8 +3,10 @@
  *
  * Talks to the remote directly: switches its camera on with the Wii's sensitivity settings, reads
  * its accelerometer calibration, sets up a Nunchuk, and feeds every report to a wp_tracker with
- * the Wii's timing. Pair the remote in the system's Bluetooth settings first (press the red SYNC
- * button; there is no PIN).
+ * the Wii's timing (each report counts for as many 5 ms steps as it covers).
+ *
+ * Pair the remote in the system's Bluetooth settings first (the red SYNC button). macOS 26 asks
+ * for a PIN that can't be typed (the remote's is binary); see the README.
  *
  *   wph_remote *remote = wph_open(&settings, NULL);
  *   for (;;) {
@@ -54,7 +56,8 @@ const char *wph_address(const wph_remote *r);         /* "" if unknown or not co
 unsigned wph_held(const wph_remote *r);               /* bit (1u << wp_button) per held button */
 int wph_nunchuk(const wph_remote *r, int *x, int *y); /* stick -128..127, y up; 0 if none */
 int wph_calibrated(const wph_remote *r);              /* accelerometer calibration read */
-int wph_rate(const wph_remote *r);                    /* reports per second (100 on a PC) */
+int wph_rate(const wph_remote *r);                    /* reports per second: 100 on Linux,
+                                                         about 66 on macOS */
 void wph_rumble(wph_remote *r, int on);
 /* What is wrong, for the user ("" if nothing). */
 const char *wph_problem(const wph_remote *r);

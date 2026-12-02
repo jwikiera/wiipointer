@@ -10,6 +10,7 @@ and every report and pointer value it produced was recorded in an instrumented D
 - `src/wiipointer.c`: the pointer. C99, no allocation, no I/O.
 - `src/linux.c`: Linux backend (hid-wiimote).
 - `src/ogc.c`: Wii homebrew backend (libogc); 200 reports/s like Wii games (libogc alone: 100).
+- `src/hid.c`: Windows and macOS backend (hidapi; also builds on Linux).
 - `wiipointer-mouse`: the remote as the mouse.
 
 ## Build
@@ -42,6 +43,35 @@ a real Wii).
 In your program: `wpo_init(NULL)` after `WPAD_Init()`, `wpo_scan()` instead of `WPAD_ScanPads()`,
 then `wpo_pointer(chan)`. With a devkitPro Makefile, copy `include/wiipointer/`, `src/wiipointer.c`,
 `src/ogc.c` and `src/ogc_cal.h`.
+
+## macOS
+
+macOS 26 can't pair a Wii Remote by itself: it asks for a PIN, and the remote's PIN is binary, so
+it can't be typed. For pairing with the red SYNC button the PIN is the Mac's Bluetooth address,
+bytes reversed (`system_profiler SPBluetoothDataType` shows the address). bluetoothd looks up
+default PINs for known devices in an SQLite file, so the PIN can be put there (with sudo, after
+backing the file up):
+
+```sh
+sudo sqlite3 "/Library/Application Support/BTServer/pincode_defaults.db"
+```
+```sql
+-- example: Mac address 12:34:56:78:9A:BC -> PIN X'BC9A78563412';
+-- 58:BD:A3 = the first three bytes of the remote's address; ids must be unused
+INSERT INTO manufacturers(id, name) VALUES (9001, 'Nintendo');
+INSERT INTO oui_assignments(oui, manufacturer_id) VALUES ('58:BD:A3', 9001);
+INSERT INTO devices(id, booleanProperties, default_name, description, pincode)
+  VALUES (9001, 0, 'Nintendo RVL-CNT-01-TR', 'Wii Remote Plus', CAST(X'BC9A78563412' AS TEXT));
+INSERT INTO matching_rules_oui(id, device_id, manufacturer_id, name)
+  VALUES (9001, 9001, 9001, 'Nintendo RVL-CNT-01-TR');
+INSERT INTO matching_rules_did(id, vid_src, vid, pid, version, device_id)
+  VALUES (9001, 2, 1406, 816, 1, 9001);   -- 057e:0330; an older remote is RVL-CNT-01, 057e:0306
+```
+
+Then `sudo killall bluetoothd`, press SYNC and Connect in System Settings. Tested with one Wii
+Remote Plus on macOS 26.1. The PIN only works for that Mac, a PIN with a zero byte can't be stored
+this way, and a macOS update may restore the file. Once paired, the hidapi backend works; macOS
+delivers about 66 reports/s.
 
 ## Library
 
